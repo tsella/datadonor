@@ -30,12 +30,15 @@ function parseMetricList(raw) {
 function resolveRange(query, today) {
   const rawFrom = query.get('from');
   const rawTo = query.get('to');
-  if (rawFrom && !time.ISO_DAY.test(rawFrom)) return { error: `bad 'from' date: ${rawFrom} (want YYYY-MM-DD)` };
-  if (rawTo && !time.ISO_DAY.test(rawTo)) return { error: `bad 'to' date: ${rawTo} (want YYYY-MM-DD)` };
+  if (rawFrom && !time.isValidIsoDay(rawFrom)) return { error: `bad 'from' date: ${rawFrom} (want valid YYYY-MM-DD)` };
+  if (rawTo && !time.isValidIsoDay(rawTo)) return { error: `bad 'to' date: ${rawTo} (want valid YYYY-MM-DD)` };
   let to = rawTo || today;
   let from = rawFrom || time.addDays(to, -(cfg.limits.defaultRangeDays - 1));
   if (from > to) [from, to] = [to, from];
   const n = time.rangeDays(from, to);
+  if (!Number.isFinite(n) || n < 1) {
+    return { error: `invalid date range: ${from} .. ${to}` };
+  }
   if (n > cfg.limits.maxRangeDays) {
     return { error: `range too large: ${n} days (max ${cfg.limits.maxRangeDays})` };
   }
@@ -202,6 +205,9 @@ function send(res, status, body, extra = {}) {
     'Content-Type': 'application/json; charset=utf-8',
     'Cache-Control': 'no-store',
     'X-Content-Type-Options': 'nosniff',
+    'X-Frame-Options': 'DENY',
+    'Cross-Origin-Resource-Policy': 'same-origin',
+    'Referrer-Policy': 'no-referrer',
     'X-Dashboard-Cache': extra.cached ? 'hit' : 'miss',
   });
   res.end(text);

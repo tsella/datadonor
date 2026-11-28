@@ -2,10 +2,9 @@
 /**
  * Energy out, per local day, from the watch only.
  *
- * Mirrors `meal_macros.out_kcal()` exactly: basal + active summed over the
- * watch's own rows, bucketed with the active timezone. Other sources (Oura,
- * StepsApp, the iPhone) write the same data types and double-count, so the
- * source filter is not optional.
+ * Uses sargable `start_date >= ? AND start_date <= ?` bounds on `idx_metrics_type_date`
+ * alongside exact `date(start_date, mod)` bucketing so 7–30 day queries seek directly
+ * to the window instead of scanning years of historical rows.
  */
 const cfg = require('../config');
 const { all, text } = require('../db');
@@ -17,6 +16,7 @@ const ACTIVE = 'HKQuantityTypeIdentifierActiveEnergyBurned';
 /** Map of ISO day -> {basal, active, total, samples}. Days with no rows are absent. */
 async function byDay(dd, off, from, to) {
   const mod = time.shiftMod(off);
+  const [rawLo, rawHi] = time.sargableUtcBounds(from, to);
   const rows = await all(
     dd,
     `SELECT date(start_date, ${mod}) AS d,
@@ -25,11 +25,12 @@ async function byDay(dd, off, from, to) {
             COUNT(*) AS samples
        FROM health_metrics
       WHERE data_type IN ('${BASAL}', '${ACTIVE}')
+        AND start_date >= ? AND start_date <= ?
         AND source LIKE ?
         AND date(start_date, ${mod}) BETWEEN ? AND ?
       GROUP BY d
       ORDER BY d`,
-    [cfg.energySourceLike, from, to],
+    [rawLo, rawHi, cfg.energySourceLike, from, to],
   );
   const map = new Map();
   for (const r of rows) {
@@ -47,16 +48,39 @@ async function byDay(dd, off, from, to) {
 
 /**
  * Timestamp of the newest energy sample, as an ISO string, plus its age in
- * minutes. A day is only final once the phone has uploaded it, so this travels
- * with every response instead of being discovered by whoever reads a chart.
+ * minutes. Seeks the newest `start_date` via `idx_metrics_type_date` in O(log N)
+ * and checks `MAX(end_date)` over the trailing 48h window rather than scanning
+ * millions of historical rows.
  */
 async function lastSample(dd, now = new Date()) {
-  const raw = await text(
+  const newestStart = await text(
     dd,
-    `SELECT MAX(end_date) FROM health_metrics
-      WHERE data_type = '${ACTIVE}' AND source LIKE ?`,
+    `SELECT start_date FROM health_metrics
+      WHERE data_type = '${ACTIVE}' AND source LIKE ?
+      ORDER BY start_date DESC LIMIT 1`,
     [cfg.energySourceLike],
   );
+  if (!newestStart) return { at: null, lag_minutes: null };
+
+  const startPrefix = String(newestStart).trim().slice(0, 10);
+  const windowFloor = time.isValidIsoDay(startPrefix)
+    ? time.addDays(startPrefix, -2)
+    : '';
+
+  const raw = windowFloor
+    ? await text(
+        dd,
+        `SELECT MAX(end_date) FROM health_metrics
+          WHERE data_type = '${ACTIVE}' AND start_date >= ? AND source LIKE ?`,
+        [windowFloor, cfg.energySourceLike],
+      )
+    : await text(
+        dd,
+        `SELECT MAX(end_date) FROM health_metrics
+          WHERE data_type = '${ACTIVE}' AND source LIKE ?`,
+        [cfg.energySourceLike],
+      );
+
   if (!raw) return { at: null, lag_minutes: null };
   const at = String(raw).trim().replace(/^(\d{4}-\d{2}-\d{2})\s+/, '$1T');
   const ms = time.parseTimestampMs(raw);
@@ -64,17 +88,57 @@ async function lastSample(dd, now = new Date()) {
   return { at, lag_minutes: lag };
 }
 
-/** First and last local day the watch has energy for. */
+/** First and last local day the watch has energy for, using O(log N) index probes. */
 async function coverage(dd, off) {
   const mod = time.shiftMod(off);
-  const row = await all(
-    dd,
-    `SELECT MIN(date(start_date, ${mod})) AS first, MAX(date(start_date, ${mod})) AS last
-       FROM health_metrics
-      WHERE data_type IN ('${BASAL}', '${ACTIVE}') AND source LIKE ?`,
-    [cfg.energySourceLike],
-  );
-  return row.length ? { first: row[0].first, last: row[0].last } : { first: null, last: null };
+  const [minBasal, minActive, maxBasal, maxActive] = await Promise.all([
+    text(dd, `SELECT start_date FROM health_metrics WHERE data_type = '${BASAL}' AND source LIKE ? ORDER BY start_date ASC LIMIT 1`, [cfg.energySourceLike]),
+    text(dd, `SELECT start_date FROM health_metrics WHERE data_type = '${ACTIVE}' AND source LIKE ? ORDER BY start_date ASC LIMIT 1`, [cfg.energySourceLike]),
+    text(dd, `SELECT start_date FROM health_metrics WHERE data_type = '${BASAL}' AND source LIKE ? ORDER BY start_date DESC LIMIT 1`, [cfg.energySourceLike]),
+    text(dd, `SELECT start_date FROM health_metrics WHERE data_type = '${ACTIVE}' AND source LIKE ? ORDER BY start_date DESC LIMIT 1`, [cfg.energySourceLike]),
+  ]);
+
+  const mins = [minBasal, minActive].filter(Boolean).map((s) => String(s).trim().slice(0, 10)).filter(time.isValidIsoDay).sort();
+  const maxs = [maxBasal, maxActive].filter(Boolean).map((s) => String(s).trim().slice(0, 10)).filter(time.isValidIsoDay).sort();
+
+  if (!mins.length || !maxs.length) {
+    const row = await all(
+      dd,
+      `SELECT MIN(date(start_date, ${mod})) AS first, MAX(date(start_date, ${mod})) AS last
+         FROM health_metrics
+        WHERE data_type IN ('${BASAL}', '${ACTIVE}') AND source LIKE ?`,
+      [cfg.energySourceLike],
+    );
+    return row.length ? { first: row[0].first, last: row[0].last } : { first: null, last: null };
+  }
+
+  const [firstBounds, lastBounds] = [
+    time.sargableUtcBounds(mins[0], mins[0]),
+    time.sargableUtcBounds(maxs[maxs.length - 1], maxs[maxs.length - 1]),
+  ];
+  const [firstRow, lastRow] = await Promise.all([
+    all(
+      dd,
+      `SELECT MIN(date(start_date, ${mod})) AS first FROM health_metrics
+        WHERE data_type IN ('${BASAL}', '${ACTIVE}')
+          AND start_date >= ? AND start_date <= ?
+          AND source LIKE ?`,
+      [firstBounds[0], firstBounds[1], cfg.energySourceLike],
+    ),
+    all(
+      dd,
+      `SELECT MAX(date(start_date, ${mod})) AS last FROM health_metrics
+        WHERE data_type IN ('${BASAL}', '${ACTIVE}')
+          AND start_date >= ? AND start_date <= ?
+          AND source LIKE ?`,
+      [lastBounds[0], lastBounds[1], cfg.energySourceLike],
+    ),
+  ]);
+
+  return {
+    first: (firstRow[0] && firstRow[0].first) || null,
+    last: (lastRow[0] && lastRow[0].last) || null,
+  };
 }
 
 module.exports = { byDay, lastSample, coverage, BASAL, ACTIVE };

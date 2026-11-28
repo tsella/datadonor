@@ -320,3 +320,140 @@ test('stats endpoint stays 200 and does not crash when malformed date_bucket row
     }
   }
 });
+
+test('prototype property names in data[].type and anchors never corrupt daily_sync_stats or crash', async () => {
+  const res = await post({
+    device_id: 'device-proto-safe',
+    data: [
+      { uuid: 'proto-1', type: 'toString', start_date: '2026-10-18T01:00:00Z', end_date: '2026-10-18T01:05:00Z', value: 1, source: 'w' },
+      { uuid: 'proto-2', type: 'constructor', start_date: '2026-10-18T02:00:00Z', end_date: '2026-10-18T02:05:00Z', value: 2, source: 'w' },
+      { uuid: 'proto-3', type: 'valueOf', start_date: '2026-10-18T03:00:00Z', end_date: '2026-10-18T03:05:00Z', value: 3, source: 'w' },
+    ],
+    anchors: { toString: 'anc-toString', constructor: 'anc-ctor' },
+  });
+  assert.strictEqual(res.status, 201);
+  assert.strictEqual(res.json.inserted, 3);
+
+  const statsRows = await query(
+    srv.dbFile,
+    'SELECT data_type, record_count FROM daily_sync_stats WHERE device_id = ? ORDER BY data_type',
+    ['device-proto-safe'],
+  );
+  assert.deepStrictEqual(
+    statsRows.map((r) => ({ data_type: r.data_type, record_count: r.record_count })),
+    [
+      { data_type: 'constructor', record_count: 1 },
+      { data_type: 'toString', record_count: 1 },
+      { data_type: 'valueOf', record_count: 1 },
+    ],
+  );
+
+  const statsApi = await srv.call('/api/v1/health-sync/stats?timeScale=days', {
+    headers: { 'X-Device-ID': 'device-proto-safe' },
+  });
+  assert.strictEqual(statsApi.status, 200);
+  assert.strictEqual(statsApi.json.stats.length, 0, 'prototype names are treated as unknown bucket Other');
+  assert.strictEqual(statsApi.json.total_records, 3);
+
+  const cpApi = await srv.call('/api/v1/health-sync/checkpoint', {
+    headers: { 'X-Device-ID': 'device-proto-safe' },
+  });
+  assert.strictEqual(cpApi.status, 200);
+  assert.strictEqual(cpApi.json.checkpoints.toString, 'anc-toString');
+  assert.strictEqual(cpApi.json.checkpoints.constructor, 'anc-ctor');
+});
+
+test('strict schema validation rejects non-scalar fields, inverted dates, and out-of-range TZ offsets with 400', async () => {
+  const baseRec = {
+    uuid: 'strict-1',
+    type: 'HKQuantityTypeIdentifierHeartRate',
+    start_date: '2026-10-18T10:00:00Z',
+    end_date: '2026-10-18T10:05:00Z',
+    value: 72,
+    unit: 'count/min',
+    source: 'Watch',
+  };
+
+  const badCases = [
+    { device_id: '   ', data: [baseRec] },
+    { device_id: 'dev-strict', data: [{ ...baseRec, value: { nested: 1 } }] },
+    { device_id: 'dev-strict', data: [{ ...baseRec, value: '' }] },
+    { device_id: 'dev-strict', data: [{ ...baseRec, unit: ['bad'] }] },
+    { device_id: 'dev-strict', data: [{ ...baseRec, source: { bad: true } }] },
+    { device_id: 'dev-strict', data: [{ ...baseRec, metadata: ['array-not-object'] }] },
+    { device_id: 'dev-strict', data: [{ ...baseRec, start_date: '2026-10-18T10:05:00Z', end_date: '2026-10-18T10:00:00Z' }] },
+    { device_id: 'dev-strict', data: [{ ...baseRec, start_date: '2026-10-18T24:00:00Z', end_date: '2026-10-19T00:05:00Z' }] },
+    { device_id: 'dev-strict', data: [{ ...baseRec, start_date: '2026-10-18T10:00:00+23:59', end_date: '2026-10-18T10:05:00+23:59' }] },
+    { device_id: 'dev-strict', data: [baseRec], anchors: ['not-an-object'] },
+    { device_id: 'dev-strict', data: [baseRec], anchors: { HKQuantityTypeIdentifierHeartRate: 12345 } },
+    { device_id: 'dev-strict', data: [baseRec], deleted_uuids: 'not-an-array' },
+  ];
+
+  for (const bad of badCases) {
+    const res = await post(bad);
+    assert.strictEqual(res.status, 400, `expected 400 for payload: ${JSON.stringify(bad)}`);
+  }
+});
+
+test('batched multi-day deletions across >500 daily buckets decrement stats and rebuild_aggregations stays atomic', async () => {
+  const fs = require('fs');
+  const { execFileSync } = require('child_process');
+  const path = require('path');
+
+  // Verify SQLite file permissions were hardened to 0600 on creation.
+  const mode = fs.statSync(srv.dbFile).mode & 0o777;
+  assert.strictEqual(mode, 0o600, 'SQLite database file must be mode 0600');
+
+  // Insert 520 records on 520 distinct days so deletion exercises >1 500-bucket CTE chunk.
+  const startMs = Date.UTC(2024, 0, 1, 12, 0, 0);
+  const records = [];
+  const uuids = [];
+  for (let i = 0; i < 520; i += 1) {
+    const iso = new Date(startMs + i * 86400 * 1000).toISOString();
+    const uuid = `bulk-del-${i}`;
+    uuids.push(uuid);
+    records.push({
+      uuid,
+      type: 'HKQuantityTypeIdentifierRestingHeartRate',
+      start_date: iso,
+      end_date: iso,
+      value: 55,
+      unit: 'count/min',
+      source: 'Watch',
+    });
+  }
+
+  const ins = await post({ device_id: 'device-bulk-del', data: records, anchors: {} });
+  assert.strictEqual(ins.status, 201);
+  assert.strictEqual(ins.json.inserted, 520);
+
+  // Delete 510 of the 520 days in one request (plus duplicate UUIDs in deleted_uuids).
+  const del = await post({
+    device_id: 'device-bulk-del',
+    data: [],
+    deleted_uuids: [...uuids.slice(0, 510), uuids[0], uuids[1]],
+    anchors: {},
+  });
+  assert.strictEqual(del.status, 201);
+  assert.strictEqual(del.json.deleted, 510);
+
+  const cpAfterDel = await srv.call('/api/v1/health-sync/checkpoint', {
+    headers: { 'X-Device-ID': 'device-bulk-del' },
+  });
+  assert.strictEqual(cpAfterDel.json.total_records, 10);
+
+  // Run rebuild_aggregations.js against the test config and confirm exact counts hold.
+  execFileSync(process.execPath, [path.join(__dirname, '..', 'rebuild_aggregations.js')], {
+    env: {
+      ...process.env,
+      DATADONOR_CONFIG: path.join(srv.dir, 'config.json'),
+      DATADONOR_LOG_DIR: path.join(srv.dir, 'logs'),
+    },
+    stdio: 'ignore',
+  });
+
+  const cpAfterRebuild = await srv.call('/api/v1/health-sync/checkpoint', {
+    headers: { 'X-Device-ID': 'device-bulk-del' },
+  });
+  assert.strictEqual(cpAfterRebuild.json.total_records, 10);
+});

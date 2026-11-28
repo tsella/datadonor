@@ -1,5 +1,6 @@
 import SwiftUI
 import Charts
+import HealthKit
 
 enum CardioMetricKind: String, CaseIterable, Identifiable, Equatable, Sendable, Codable {
     case vo2Max
@@ -252,14 +253,63 @@ struct CardioFitnessCardView: View {
     let summary: CardioFitness30dSummary?
     let isAuthorized: Bool
     let isLoading: Bool
+    var vitalsStore: HealthVitalsStore? = nil
+    var healthStore: HKHealthStore? = nil
 
     @AppStorage("cardCollapsed_cardioFitness") private var isCollapsed = false
     @State private var selectedMetric: CardioMetricKind?
-    @State private var selectedPoint: CardioMetricPoint?
+    @State private var scale: ChartTimeScale = .month
+    @State private var periodOffset: Int = 0
+    @State private var comparisonMode: PeriodComparisonMode = .off
+    @State private var explorerSummary: ComparisonMetricSummary?
+    @State private var isExplorerLoading = false
+    @State private var selectedBucketPoint: TimeSeriesBucketPoint?
+
+    private var isDefaultWindow: Bool {
+        scale == .month && periodOffset == 0 && comparisonMode == .off
+    }
+
+    private var resolvedWindow: ResolvedPeriodWindow {
+        ResolvedPeriodWindow.resolve(
+            scale: scale,
+            periodOffset: periodOffset,
+            comparison: comparisonMode
+        )
+    }
+
+    private var activeComparisonSummary: ComparisonMetricSummary? {
+        if isDefaultWindow {
+            guard let series = summary?.series(for: activeMetric) else { return nil }
+            let win = ResolvedPeriodWindow(
+                scale: .month,
+                periodOffset: 0,
+                comparisonMode: .off,
+                primaryStart: summary?.windowStart ?? resolvedWindow.primaryStart,
+                primaryEnd: summary?.windowEnd ?? resolvedWindow.primaryEnd,
+                primaryQueryEnd: summary?.windowEnd ?? resolvedWindow.primaryQueryEnd,
+                primaryLabel: "Last 30 Days",
+                primaryShortLabel: "30d",
+                comparisonStart: nil,
+                comparisonEnd: nil,
+                comparisonLabel: nil,
+                comparisonShortLabel: nil
+            )
+            return ComparisonMetricSummary.fromCachedCardioSeries(series, window: win)
+        }
+        return explorerSummary
+    }
+
+    private var queryTaskKey: String {
+        "\(activeMetric.rawValue)|\(scale.rawValue)|\(periodOffset)|\(comparisonMode.rawValue)|\(isAuthorized)"
+    }
 
     var body: some View {
         let metric = activeMetric
-        let activeSeries = summary?.series(for: metric)
+        let activeData = activeComparisonSummary
+        let window = activeData?.window ?? resolvedWindow
+        let headerVal = selectedBucketPoint?.value
+            ?? activeData?.primaryLatest
+            ?? (isDefaultWindow ? summary?.series(for: metric).latest : activeData?.primaryAverage)
 
         CollapsibleCard(isCollapsed: $isCollapsed, accessibilityTitle: "Cardio Fitness") {
             VStack(alignment: .leading, spacing: 5) {
@@ -272,13 +322,14 @@ struct CardioFitnessCardView: View {
                         .foregroundColor(.primary)
                 }
 
-                Text(subtitleText(metric: metric, series: activeSeries))
+                Text(subtitleText(metric: metric, data: activeData, window: window))
                     .font(.caption)
                     .foregroundColor(.secondary)
                     .monospacedDigit()
+                    .lineLimit(1)
             }
         } headerTrailing: {
-            if let value = selectedPoint?.value ?? activeSeries?.latest {
+            if let value = headerVal {
                 HStack(alignment: .firstTextBaseline, spacing: 3) {
                     Text(metric.formatValue(value))
                         .font(.system(.title3, design: .rounded).weight(.bold))
@@ -294,7 +345,7 @@ struct CardioFitnessCardView: View {
             }
         } content: {
             if !isAuthorized {
-                Text("Grant Health access to track your 30-day VO₂ Max, 1-minute HR recovery, and walking heart rate.")
+                Text("Grant Health access to track your VO₂ Max, 1-minute HR recovery, and walking heart rate.")
                     .font(.subheadline)
                     .foregroundColor(.secondary)
                     .padding(.vertical, 8)
@@ -305,44 +356,80 @@ struct CardioFitnessCardView: View {
                     }
                 }
 
-                if let summary, let activeSeries, !activeSeries.isEmpty {
-                    trendChart(summary: summary, metric: metric, series: activeSeries)
-                        .frame(height: 185)
+                PeriodComparisonBar(
+                    scale: $scale,
+                    periodOffset: $periodOffset,
+                    comparisonMode: $comparisonMode,
+                    window: window,
+                    accent: metric.tint,
+                    deltaBadgeText: deltaBadgeText(metric: metric, data: activeData, window: window),
+                    deltaBadgeColor: deltaBadgeColor(metric: metric, data: activeData)
+                )
+
+                if let activeData, !activeData.isEmpty {
+                    MultiScaleComparisonLineChart(
+                        summary: activeData,
+                        seriesTitle: metric.title,
+                        accent: metric.tint,
+                        formatValue: { metric.formatValue($0) },
+                        formatAxisValue: { metric.formatValue($0) },
+                        selectedPoint: $selectedBucketPoint
+                    )
+                    .frame(height: 190)
 
                     HStack(spacing: 12) {
-                        legendChip(color: metric.tint, label: metric.title, isDashed: false)
-                        if activeSeries.average != nil {
-                            legendChip(color: AppTheme.Colors.slateTeal, label: "30d avg", isDashed: true)
+                        legendChip(color: metric.tint, label: window.primaryShortLabel, isDashed: false)
+                        if window.hasComparison, let compShort = window.comparisonShortLabel {
+                            legendChip(color: AppTheme.Colors.slateTeal, label: compShort, isDashed: true)
+                        } else if let avg = activeData.primaryAverage {
+                            legendChip(color: AppTheme.Colors.slateTeal, label: "Avg \(metric.formatValue(avg))", isDashed: true)
                         }
                         Spacer(minLength: 4)
-                        Text(selectedPoint == nil ? "Hold & drag" : sampleCountLabel)
+                        Text(scrubFooterLabel(metric: metric, data: activeData, window: window))
                             .font(.caption2)
                             .foregroundColor(.secondary.opacity(0.85))
                             .monospacedDigit()
                             .lineLimit(1)
                     }
                     .padding(.top, 2)
-                } else if isLoading {
+                } else if isLoading || isExplorerLoading {
                     HStack {
                         Spacer()
                         ProgressView()
                             .padding(.vertical, 48)
                         Spacer()
                     }
-                } else if summary?.hasAnyData == true {
-                    Text("No \(metric.fullTitle) readings recorded in the last 30 days.")
-                        .font(.subheadline)
-                        .foregroundColor(.secondary)
-                        .frame(maxWidth: .infinity, alignment: .center)
-                        .padding(.vertical, 36)
                 } else {
-                    Text("No VO₂ Max, HR recovery, or walking HR recorded in the last 30 days.")
+                    Text("No \(metric.fullTitle) readings recorded in \(window.primaryLabel.lowercased()).")
                         .font(.subheadline)
                         .foregroundColor(.secondary)
                         .multilineTextAlignment(.center)
                         .frame(maxWidth: .infinity, alignment: .center)
                         .padding(.vertical, 36)
                 }
+            }
+        }
+        .onChange(of: queryTaskKey) {
+            selectedBucketPoint = nil
+        }
+        .task(id: queryTaskKey) {
+            guard isAuthorized, !isDefaultWindow,
+                  let vitalsStore, let healthStore else {
+                explorerSummary = nil
+                isExplorerLoading = false
+                return
+            }
+            isExplorerLoading = true
+            let win = resolvedWindow
+            let loaded = await vitalsStore.loadCardioComparison(
+                healthStore: healthStore,
+                metric: activeMetric,
+                window: win
+            )
+            guard !Task.isCancelled else { return }
+            withAnimation(AppTheme.Animations.chartUpdate) {
+                explorerSummary = loaded
+                isExplorerLoading = false
             }
         }
     }
@@ -354,33 +441,87 @@ struct CardioFitnessCardView: View {
         return summary?.preferredMetric ?? .vo2Max
     }
 
-    private var sampleCountLabel: String {
-        guard let pt = selectedPoint else { return "" }
+    private func scrubFooterLabel(
+        metric: CardioMetricKind,
+        data: ComparisonMetricSummary,
+        window: ResolvedPeriodWindow
+    ) -> String {
+        guard let pt = selectedBucketPoint else { return "Hold & drag" }
+        if window.hasComparison,
+           let comp = data.nearestComparison(to: pt.date, maxDistance: matchTolerance(for: window.scale)) {
+            let compDate = MultiScaleComparisonLineChart.formatPointDate(comp.originalDate, scale: window.scale)
+            return "\(compDate): \(metric.formatValue(comp.value)) \(metric.shortUnit)"
+        }
         return "\(pt.sampleCount) reading\(pt.sampleCount == 1 ? "" : "s")"
     }
 
-    private func subtitleText(metric: CardioMetricKind, series: CardioSeriesSummary?) -> String {
-        if let point = selectedPoint {
-            let day = point.date.formatted(.dateTime.month(.abbreviated).day())
-            return "\(day) · \(metric.fullTitle)"
+    private func matchTolerance(for scale: ChartTimeScale) -> TimeInterval {
+        switch scale {
+        case .day: return 90 * 60
+        case .week, .month: return 18 * 3600
+        case .year: return 20 * 86_400
         }
-        if let delta = series?.delta {
-            return "\(metric.fullTitle) · \(metric.formatDelta(delta)) over 30d"
+    }
+
+    private func deltaBadgeText(
+        metric: CardioMetricKind,
+        data: ComparisonMetricSummary?,
+        window: ResolvedPeriodWindow
+    ) -> String? {
+        guard let delta = data?.delta else { return nil }
+        if window.hasComparison, let compShort = window.comparisonShortLabel {
+            return "\(metric.formatDelta(delta)) vs \(compShort)"
         }
-        if let avg = series?.average {
-            return "\(metric.fullTitle) · 30d avg \(metric.formatValue(avg))"
+        return "\(metric.formatDelta(delta)) \(window.primaryShortLabel)"
+    }
+
+    private func deltaBadgeColor(metric: CardioMetricKind, data: ComparisonMetricSummary?) -> Color {
+        guard let delta = data?.delta else { return .secondary }
+        let threshold = metric == .vo2Max ? 0.05 : 0.5
+        let improved = metric.higherIsBetter ? (delta > threshold) : (delta < -threshold)
+        let declined = metric.higherIsBetter ? (delta < -threshold) : (delta > threshold)
+        if improved { return AppTheme.Colors.emerald }
+        if declined { return AppTheme.Colors.coral }
+        return .secondary
+    }
+
+    private func subtitleText(
+        metric: CardioMetricKind,
+        data: ComparisonMetricSummary?,
+        window: ResolvedPeriodWindow
+    ) -> String {
+        if let pt = selectedBucketPoint {
+            let dStr = MultiScaleComparisonLineChart.formatPointDate(pt.originalDate, scale: window.scale)
+            if window.hasComparison,
+               let comp = data?.nearestComparison(to: pt.date, maxDistance: matchTolerance(for: window.scale)) {
+                return "\(dStr) · vs \(metric.formatValue(comp.value)) \(metric.shortUnit)"
+            }
+            return "\(dStr) · \(metric.fullTitle)"
         }
-        return "30-day recovery & fitness trend"
+        if window.hasComparison,
+           let pAvg = data?.primaryAverage,
+           let cAvg = data?.comparisonAverage,
+           let compShort = window.comparisonShortLabel {
+            return "Avg \(metric.formatValue(pAvg)) vs \(metric.formatValue(cAvg)) (\(compShort))"
+        }
+        if let avg = data?.primaryAverage {
+            return "\(metric.fullTitle) · Avg \(metric.formatValue(avg)) \(metric.shortUnit)"
+        }
+        return "\(window.primaryLabel) · \(metric.fullTitle)"
     }
 
     private func metricSelectorTile(kind: CardioMetricKind, isSelected: Bool) -> some View {
         let series = summary?.series(for: kind)
-        let valueText = series?.latest.map { kind.formatValue($0) } ?? "—"
+        let activeOverride = (isSelected && !isDefaultWindow) ? explorerSummary : nil
+        let latestVal = activeOverride?.primaryLatest ?? activeOverride?.primaryAverage ?? series?.latest
+        let valueText = latestVal.map { kind.formatValue($0) } ?? "—"
 
+        let deltaSource = activeOverride?.delta ?? series?.delta
         let captionText: String
         let captionColor: Color
-        if let delta = series?.delta {
-            captionText = "\(kind.formatDelta(delta)) 30d"
+        if let delta = deltaSource {
+            let suffix = (isSelected && !isDefaultWindow) ? resolvedWindow.primaryShortLabel : "30d"
+            captionText = "\(kind.formatDelta(delta)) \(suffix)"
             let improved = kind.higherIsBetter ? (delta > 0.05) : (delta < -0.5)
             let declined = kind.higherIsBetter ? (delta < -0.05) : (delta > 0.5)
             if improved {
@@ -390,7 +531,7 @@ struct CardioFitnessCardView: View {
             } else {
                 captionColor = .secondary
             }
-        } else if series?.latest != nil {
+        } else if latestVal != nil {
             captionText = kind.shortUnit
             captionColor = .secondary
         } else {
@@ -401,7 +542,7 @@ struct CardioFitnessCardView: View {
         return Button {
             withAnimation(AppTheme.Animations.chartUpdate) {
                 selectedMetric = kind
-                selectedPoint = nil
+                selectedBucketPoint = nil
             }
         } label: {
             VStack(alignment: .leading, spacing: 4) {
@@ -462,146 +603,5 @@ struct CardioFitnessCardView: View {
                 .font(.caption2.weight(.medium))
                 .foregroundColor(.secondary)
         }
-    }
-
-    private func trendChart(
-        summary: CardioFitness30dSummary,
-        metric: CardioMetricKind,
-        series: CardioSeriesSummary
-    ) -> some View {
-        let yFloor = series.yAxisDomain.lowerBound
-        let latestPoint = series.points.last
-
-        return Chart {
-            if series.points.count >= 2 {
-                ForEach(series.points) { point in
-                    AreaMark(
-                        x: .value("Date", point.date),
-                        yStart: .value("Floor", yFloor),
-                        yEnd: .value(metric.title, point.value)
-                    )
-                    .interpolationMethod(.catmullRom)
-                    .foregroundStyle(AppTheme.Colors.trendAreaGradient(for: metric.tint))
-                }
-            }
-
-            if let avg = series.average {
-                RuleMark(y: .value("30d Avg", avg))
-                    .foregroundStyle(AppTheme.Colors.slateTeal.opacity(0.75))
-                    .lineStyle(StrokeStyle(lineWidth: 1.25, dash: [4, 4]))
-                    .annotation(position: .top, alignment: .leading, spacing: 3) {
-                        Text("Avg \(metric.formatValue(avg))")
-                            .font(.system(size: 10, weight: .semibold, design: .rounded))
-                            .foregroundColor(AppTheme.Colors.slateTeal)
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 2)
-                            .background(
-                                Capsule()
-                                    .fill(AppTheme.Colors.cardSurface.opacity(0.92))
-                            )
-                            .overlay(
-                                Capsule()
-                                    .strokeBorder(AppTheme.Colors.slateTeal.opacity(0.28), lineWidth: 0.75)
-                            )
-                    }
-            }
-
-            if series.points.count >= 2 {
-                ForEach(series.points) { point in
-                    LineMark(
-                        x: .value("Date", point.date),
-                        y: .value(metric.title, point.value)
-                    )
-                    .foregroundStyle(metric.tint)
-                    .lineStyle(StrokeStyle(lineWidth: 2.3, lineCap: .round, lineJoin: .round))
-                    .interpolationMethod(.catmullRom)
-                }
-            }
-
-            ForEach(series.points) { point in
-                let isSelected = (selectedPoint?.id == point.id)
-                let isLatest = (selectedPoint == nil && latestPoint?.id == point.id)
-
-                if isLatest {
-                    PointMark(
-                        x: .value("Date", point.date),
-                        y: .value(metric.title, point.value)
-                    )
-                    .foregroundStyle(metric.tint.opacity(0.22))
-                    .symbolSize(130)
-                }
-
-                PointMark(
-                    x: .value("Date", point.date),
-                    y: .value(metric.title, point.value)
-                )
-                .foregroundStyle(isSelected ? AppTheme.Colors.cardSurface : metric.tint)
-                .symbolSize(isSelected ? 80 : (isLatest ? 38 : 22))
-
-                if isSelected {
-                    PointMark(
-                        x: .value("Date", point.date),
-                        y: .value(metric.title, point.value)
-                    )
-                    .foregroundStyle(metric.tint)
-                    .symbolSize(40)
-                }
-            }
-
-            if let selected = selectedPoint {
-                RuleMark(x: .value("Selected", selected.date))
-                    .foregroundStyle(metric.tint.opacity(0.40))
-                    .lineStyle(StrokeStyle(lineWidth: 1.25))
-            }
-        }
-        .chartXScale(domain: summary.windowStart...summary.windowEnd)
-        .chartYScale(domain: series.yAxisDomain)
-        .chartXAxis {
-            AxisMarks(values: .stride(by: .day, count: 7)) { value in
-                AxisGridLine(stroke: AppTheme.Layout.gridStroke)
-                    .foregroundStyle(AppTheme.Colors.gridLine)
-                AxisValueLabel(anchor: .top) {
-                    if let date = value.as(Date.self) {
-                        Text(date.formatted(.dateTime.month(.abbreviated).day()))
-                            .font(.system(size: 10, weight: .medium, design: .rounded))
-                            .foregroundColor(.secondary)
-                    }
-                }
-            }
-        }
-        .chartYAxis {
-            AxisMarks(position: .trailing, values: .automatic(desiredCount: 4)) { value in
-                AxisGridLine(stroke: AppTheme.Layout.gridStroke)
-                    .foregroundStyle(AppTheme.Colors.gridLine)
-                AxisValueLabel {
-                    if let val = value.as(Double.self) {
-                        Text(metric.formatValue(val))
-                            .font(.system(size: 10, weight: .medium, design: .rounded))
-                            .foregroundColor(.secondary)
-                            .monospacedDigit()
-                    }
-                }
-            }
-        }
-        .chartLegend(.hidden)
-        .chartOverlay { proxy in
-            DateChartScrubOverlay(
-                proxy: proxy,
-                onScrubDate: { date in
-                    let nearest = series.nearestPoint(to: date)
-                    if nearest != selectedPoint {
-                        selectedPoint = nearest
-                    }
-                },
-                onEnd: {
-                    if selectedPoint != nil {
-                        withAnimation(AppTheme.Animations.scrubRelease) {
-                            selectedPoint = nil
-                        }
-                    }
-                }
-            )
-        }
-        .disableChartAxisAnimations()
     }
 }

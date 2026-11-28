@@ -50,10 +50,11 @@ Before pushing a payload, the app queries this endpoint to determine the last su
     ```json
     {
       "checkpoints": {
-        "HeartRate": "HKQueryAnchor_encoded_string",
-        "StepCount": "HKQueryAnchor_encoded_string",
-        "SleepAnalysis": "HKQueryAnchor_encoded_string"
-      }
+        "HKQuantityTypeIdentifierHeartRate": "HKQueryAnchor_encoded_string",
+        "HKQuantityTypeIdentifierStepCount": "HKQueryAnchor_encoded_string",
+        "HKCategoryTypeIdentifierSleepAnalysis": "HKQueryAnchor_encoded_string"
+      },
+      "total_records": 154200
     }
     ```
 *(Note: If the server returns an empty object `{}`, or if a specific HealthKit data type is omitted from the response, the iOS app will assume it needs to perform a full historical sync for that type).*
@@ -145,11 +146,12 @@ CREATE TABLE checkpoints (
 ```sql
 CREATE TABLE health_metrics (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
+    uuid TEXT UNIQUE,
     device_id TEXT,
     data_type TEXT NOT NULL,
     start_date DATETIME NOT NULL,
     end_date DATETIME NOT NULL,
-    value TEXT NOT NULL,          -- Stored as TEXT to gracefully handle both numbers (72.0) and categories ("InBed")
+    value TEXT NOT NULL,          -- Stored as TEXT to gracefully handle both numbers (72.0) and categories ("3")
     unit TEXT,
     source TEXT,
     metadata JSON,                -- NoSQL flexibility for extra Apple Health metadata (JSON1 extension)
@@ -159,6 +161,20 @@ CREATE TABLE health_metrics (
 
 -- Essential index for fast time-series querying and dashboarding
 CREATE INDEX idx_metrics_type_date ON health_metrics(data_type, start_date);
+```
+
+**Table 4: `daily_sync_stats`** (Pre-aggregated daily counts per device and data type for fast `/checkpoint` and `/stats` rollups)
+```sql
+CREATE TABLE daily_sync_stats (
+    device_id TEXT,
+    date_bucket TEXT,
+    data_type TEXT,
+    record_count INTEGER DEFAULT 0,
+    PRIMARY KEY (device_id, date_bucket, data_type),
+    FOREIGN KEY (device_id) REFERENCES devices(device_id)
+);
+
+CREATE INDEX idx_daily_stats_date_type ON daily_sync_stats(date_bucket, data_type);
 ```
 
 ### Alternative: NoSQL (MongoDB or TinyDB)

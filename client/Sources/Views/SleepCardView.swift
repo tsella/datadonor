@@ -284,11 +284,47 @@ struct SleepCardView: View {
     let summary: Sleep24hSummary?
     let isAuthorized: Bool
     let isLoading: Bool
+    var vitalsStore: HealthVitalsStore? = nil
+    var healthStore: HKHealthStore? = nil
 
     @AppStorage("cardCollapsed_sleep") private var isCollapsed = false
     @State private var selectedSegment: SleepSegment?
+    @State private var scale: ChartTimeScale = .day
+    @State private var periodOffset: Int = 0
+    @State private var comparisonMode: PeriodComparisonMode = .off
+    @State private var explorerSummary: SleepPeriodComparisonSummary?
+    @State private var isExplorerLoading = false
+    @State private var selectedNightBucket: SleepNightStageBucket?
+
+    private var isDefaultWindow: Bool {
+        scale == .day && periodOffset == 0 && comparisonMode == .off
+    }
+
+    private var resolvedWindow: ResolvedPeriodWindow {
+        ResolvedPeriodWindow.resolve(
+            scale: scale,
+            periodOffset: periodOffset,
+            comparison: comparisonMode
+        )
+    }
+
+    private var queryTaskKey: String {
+        "\(scale.rawValue)|\(periodOffset)|\(comparisonMode.rawValue)|\(isAuthorized)"
+    }
+
+    private var activeDaySummary: Sleep24hSummary? {
+        if isDefaultWindow {
+            return summary
+        }
+        if scale == .day {
+            return explorerSummary?.daySummary
+        }
+        return nil
+    }
 
     var body: some View {
+        let window = explorerSummary?.window ?? resolvedWindow
+
         CollapsibleCard(isCollapsed: $isCollapsed, accessibilityTitle: "Sleep") {
             VStack(alignment: .leading, spacing: 5) {
                 HStack(spacing: 7) {
@@ -300,82 +336,371 @@ struct SleepCardView: View {
                         .foregroundColor(.primary)
                 }
 
-                Text(subtitleText)
+                Text(subtitleText(window: window))
                     .font(.caption)
                     .foregroundColor(selectedSegment?.stage.color ?? .secondary)
                     .monospacedDigit()
+                    .lineLimit(1)
             }
         } headerTrailing: {
-            if let summary, summary.totalAsleepSeconds > 0 {
-                Text(selectedSegment.map { Sleep24hSummary.formatDuration($0.duration) }
-                     ?? Sleep24hSummary.formatDuration(summary.totalAsleepSeconds))
+            if let headerDur = headerDurationSeconds, headerDur > 0 {
+                Text(Sleep24hSummary.formatDuration(headerDur))
                     .font(.system(.title3, design: .rounded).weight(.bold))
                     .foregroundColor(selectedSegment?.stage.color ?? AppTheme.Colors.sleepCore)
                     .monospacedDigit()
                     .contentTransition(.numericText())
                     .padding(.top, 1)
-                    .animation(AppTheme.Animations.readoutUpdate, value: selectedSegment?.id)
+                    .animation(AppTheme.Animations.readoutUpdate, value: Int(headerDur.rounded()))
             }
         } content: {
             if !isAuthorized {
-                Text("Grant Health access to view your last 24 hours of sleep stages.")
+                Text("Grant Health access to view your sleep stages and nightly duration trends.")
                     .font(.subheadline)
                     .foregroundColor(.secondary)
                     .padding(.vertical, 8)
-            } else if let summary, !summary.segments.isEmpty {
-                sleepHypnogramChart(summary)
-                    .frame(height: 175)
-
-                stageDistributionBar(summary.distributionShares)
-
-                HStack(spacing: 8) {
-                    stageChip(.deep, seconds: summary.deepSeconds)
-                    stageChip(.core, seconds: summary.coreSeconds)
-                    stageChip(.rem, seconds: summary.remSeconds)
-                    stageChip(.awake, seconds: summary.awakeSeconds)
-                }
-
-                HStack {
-                    if let efficiency = summary.efficiency {
-                        Text("Efficiency \(Int((efficiency * 100).rounded()))%")
-                            .font(.caption2.weight(.medium))
-                            .foregroundColor(.secondary)
-                            .monospacedDigit()
-                    }
-                    Spacer()
-                    Text(selectedSegment == nil ? "Hold & drag to inspect stages" : (selectedSegment?.stage.label ?? ""))
-                        .font(.caption2)
-                        .foregroundColor(.secondary.opacity(0.85))
-                }
-            } else if isLoading {
-                HStack {
-                    Spacer()
-                    ProgressView()
-                        .padding(.vertical, 48)
-                    Spacer()
-                }
             } else {
-                Text("No sleep recorded in the last 24 hours.")
-                    .font(.subheadline)
-                    .foregroundColor(.secondary)
-                    .frame(maxWidth: .infinity, alignment: .center)
-                    .padding(.vertical, 36)
+                PeriodComparisonBar(
+                    scale: $scale,
+                    periodOffset: $periodOffset,
+                    comparisonMode: $comparisonMode,
+                    window: window,
+                    accent: AppTheme.Colors.sleepCore,
+                    deltaBadgeText: sleepDeltaBadgeText(window: window),
+                    deltaBadgeColor: sleepDeltaBadgeColor
+                )
+
+                if scale == .day {
+                    if let dayData = activeDaySummary, !dayData.segments.isEmpty {
+                        sleepHypnogramChart(dayData)
+                            .frame(height: 175)
+
+                        stageDistributionBar(dayData.distributionShares)
+
+                        HStack(spacing: 8) {
+                            stageChip(.deep, seconds: dayData.deepSeconds)
+                            stageChip(.core, seconds: dayData.coreSeconds)
+                            stageChip(.rem, seconds: dayData.remSeconds)
+                            stageChip(.awake, seconds: dayData.awakeSeconds)
+                        }
+
+                        HStack {
+                            if let efficiency = dayData.efficiency {
+                                Text("Efficiency \(Int((efficiency * 100).rounded()))%")
+                                    .font(.caption2.weight(.medium))
+                                    .foregroundColor(.secondary)
+                                    .monospacedDigit()
+                            }
+                            Spacer()
+                            Text(selectedSegment == nil ? "Hold & drag to inspect stages" : (selectedSegment?.stage.label ?? ""))
+                                .font(.caption2)
+                                .foregroundColor(.secondary.opacity(0.85))
+                        }
+                    } else if isLoading || isExplorerLoading {
+                        HStack {
+                            Spacer()
+                            ProgressView()
+                                .padding(.vertical, 48)
+                            Spacer()
+                        }
+                    } else {
+                        Text("No sleep recorded for \(window.primaryLabel.lowercased()).")
+                            .font(.subheadline)
+                            .foregroundColor(.secondary)
+                            .frame(maxWidth: .infinity, alignment: .center)
+                            .padding(.vertical, 36)
+                    }
+                } else if let explorer = explorerSummary, explorer.hasAnyData {
+                    sleepMultiScaleChart(explorer)
+                        .frame(height: 185)
+
+                    HStack(spacing: 8) {
+                        stageChip(.deep, seconds: selectedNightBucket.map { $0.deepHours * 3600 } ?? explorer.averageDeepSeconds)
+                        stageChip(.core, seconds: selectedNightBucket.map { $0.coreHours * 3600 } ?? explorer.averageCoreSeconds)
+                        stageChip(.rem, seconds: selectedNightBucket.map { $0.remHours * 3600 } ?? explorer.averageRemSeconds)
+                        stageChip(.awake, seconds: selectedNightBucket.map { $0.awakeHours * 3600 } ?? explorer.averageAwakeSeconds)
+                    }
+
+                    HStack(spacing: 10) {
+                        if window.hasComparison, let compShort = window.comparisonShortLabel {
+                            HStack(spacing: 4) {
+                                HStack(spacing: 2) {
+                                    Capsule().fill(AppTheme.Colors.teal).frame(width: 5, height: 2)
+                                    Capsule().fill(AppTheme.Colors.teal).frame(width: 5, height: 2)
+                                }
+                                Text("vs \(compShort)")
+                                    .font(.caption2.weight(.medium))
+                                    .foregroundColor(.secondary)
+                            }
+                        } else if let avgSec = explorer.averageAsleepSeconds {
+                            Text("Avg asleep \(Sleep24hSummary.formatDuration(avgSec))")
+                                .font(.caption2.weight(.medium))
+                                .foregroundColor(.secondary)
+                                .monospacedDigit()
+                        }
+                        Spacer()
+                        Text(sleepExplorerFooterLabel(explorer: explorer, window: window))
+                            .font(.caption2)
+                            .foregroundColor(.secondary.opacity(0.85))
+                            .monospacedDigit()
+                            .lineLimit(1)
+                    }
+                } else if isExplorerLoading || isLoading {
+                    HStack {
+                        Spacer()
+                        ProgressView()
+                            .padding(.vertical, 48)
+                        Spacer()
+                    }
+                } else {
+                    Text("No sleep recorded in \(window.primaryLabel.lowercased()).")
+                        .font(.subheadline)
+                        .foregroundColor(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .center)
+                        .padding(.vertical, 36)
+                }
+            }
+        }
+        .onChange(of: queryTaskKey) {
+            selectedSegment = nil
+            selectedNightBucket = nil
+        }
+        .task(id: queryTaskKey) {
+            guard isAuthorized, !isDefaultWindow,
+                  let vitalsStore, let healthStore else {
+                explorerSummary = nil
+                isExplorerLoading = false
+                return
+            }
+            isExplorerLoading = true
+            let win = resolvedWindow
+            let loaded = await vitalsStore.loadSleepComparison(
+                healthStore: healthStore,
+                window: win
+            )
+            guard !Task.isCancelled else { return }
+            withAnimation(AppTheme.Animations.chartUpdate) {
+                explorerSummary = loaded
+                isExplorerLoading = false
             }
         }
     }
 
-    private var subtitleText: String {
-        if let seg = selectedSegment {
-            let startStr = seg.start.formatted(date: .omitted, time: .shortened)
-            let endStr = seg.end.formatted(date: .omitted, time: .shortened)
-            return "\(seg.stage.label) · \(startStr) – \(endStr)"
+    private var headerDurationSeconds: TimeInterval? {
+        if scale == .day {
+            if let seg = selectedSegment {
+                return seg.duration
+            }
+            return activeDaySummary?.totalAsleepSeconds
         }
-        if let start = summary?.sessionStart, let end = summary?.sessionEnd {
-            let startStr = start.formatted(date: .omitted, time: .shortened)
-            let endStr = end.formatted(date: .omitted, time: .shortened)
-            return "\(startStr) – \(endStr) · Last 24h"
+        if let night = selectedNightBucket, night.asleepHours > 0 {
+            return night.asleepHours * 3600.0
         }
-        return "Last 24 hours"
+        return explorerSummary?.averageAsleepSeconds
+    }
+
+    private func sleepDeltaBadgeText(window: ResolvedPeriodWindow) -> String? {
+        guard !isDefaultWindow, let deltaSec = explorerSummary?.deltaAsleepSeconds else { return nil }
+        let mins = Int((deltaSec / 60.0).rounded())
+        let absMins = abs(mins)
+        let dur: String
+        if absMins >= 60 {
+            let h = absMins / 60
+            let m = absMins % 60
+            dur = m > 0 ? "\(h)h \(m)m" : "\(h)h"
+        } else {
+            dur = "\(absMins)m"
+        }
+        let sign = mins > 0 ? "+" : (mins < 0 ? "-" : "")
+        let formatted = mins == 0 ? "0m" : "\(sign)\(dur)"
+        if window.hasComparison, let compShort = window.comparisonShortLabel {
+            return "\(formatted) vs \(compShort)"
+        }
+        return formatted
+    }
+
+    private var sleepDeltaBadgeColor: Color {
+        guard !isDefaultWindow, let deltaSec = explorerSummary?.deltaAsleepSeconds else { return .secondary }
+        if abs(deltaSec) < 10 * 60 { return .secondary }
+        return deltaSec > 0 ? AppTheme.Colors.emerald : AppTheme.Colors.coral
+    }
+
+    private func sleepExplorerFooterLabel(
+        explorer: SleepPeriodComparisonSummary,
+        window: ResolvedPeriodWindow
+    ) -> String {
+        guard let night = selectedNightBucket else { return "Hold & drag" }
+        let tol: TimeInterval = window.scale == .year ? 20 * 86_400 : 18 * 3600
+        if window.hasComparison,
+           let comp = explorer.nearestComparison(to: night.plotDate, maxDistance: tol) {
+            let cDate = MultiScaleComparisonLineChart.formatPointDate(comp.originalDate, scale: window.scale)
+            return "\(cDate): \(Sleep24hSummary.formatDuration(comp.value * 3600))"
+        }
+        if scale == .year {
+            return "\(night.recordedNights) night\(night.recordedNights == 1 ? "" : "s")"
+        }
+        return "Asleep"
+    }
+
+    private func subtitleText(window: ResolvedPeriodWindow) -> String {
+        if scale == .day {
+            if let seg = selectedSegment {
+                let startStr = seg.start.formatted(date: .omitted, time: .shortened)
+                let endStr = seg.end.formatted(date: .omitted, time: .shortened)
+                return "\(seg.stage.label) · \(startStr) – \(endStr)"
+            }
+            if window.hasComparison,
+               let pSec = explorerSummary?.averageAsleepSeconds,
+               let cSec = explorerSummary?.comparisonAverageAsleepSeconds,
+               let compShort = window.comparisonShortLabel {
+                return "\(Sleep24hSummary.formatDuration(pSec)) vs \(Sleep24hSummary.formatDuration(cSec)) (\(compShort))"
+            }
+            if let start = activeDaySummary?.sessionStart, let end = activeDaySummary?.sessionEnd {
+                let startStr = start.formatted(date: .omitted, time: .shortened)
+                let endStr = end.formatted(date: .omitted, time: .shortened)
+                return "\(startStr) – \(endStr) · \(isDefaultWindow ? "Last 24h" : window.primaryShortLabel)"
+            }
+            return isDefaultWindow ? "Last 24 hours" : window.primaryLabel
+        }
+
+        if let night = selectedNightBucket {
+            let dStr = MultiScaleComparisonLineChart.formatPointDate(night.date, scale: window.scale)
+            return "\(dStr) · \(scale == .year ? "Avg nightly sleep" : "Sleep stages")"
+        }
+        if window.hasComparison,
+           let pSec = explorerSummary?.averageAsleepSeconds,
+           let cSec = explorerSummary?.comparisonAverageAsleepSeconds,
+           let compShort = window.comparisonShortLabel {
+            return "Avg \(Sleep24hSummary.formatDuration(pSec)) vs \(Sleep24hSummary.formatDuration(cSec)) (\(compShort))"
+        }
+        if let pSec = explorerSummary?.averageAsleepSeconds {
+            return "\(window.primaryLabel) · Avg \(Sleep24hSummary.formatDuration(pSec))/night"
+        }
+        return window.primaryLabel
+    }
+
+    private func sleepMultiScaleChart(_ data: SleepPeriodComparisonSummary) -> some View {
+        let unitComp: Calendar.Component = data.window.scale == .year ? .month : .day
+        let barRatio: Double = data.window.scale == .month ? 0.72 : 0.60
+
+        return Chart {
+            ForEach(data.buckets) { b in
+                let isDimmed = selectedNightBucket != nil && selectedNightBucket?.id != b.id
+                let dTop = b.deepHours
+                let cTop = dTop + b.coreHours
+                let rTop = cTop + b.remHours
+                let aTop = rTop + b.awakeHours
+
+                if b.deepHours > 0 {
+                    BarMark(
+                        x: .value("Date", b.date, unit: unitComp),
+                        yStart: .value("Start", 0),
+                        yEnd: .value("Deep", dTop),
+                        width: .ratio(barRatio)
+                    )
+                    .foregroundStyle(AppTheme.Colors.barGradient(for: AppTheme.Colors.sleepDeep, dimmed: isDimmed))
+                }
+                if b.coreHours > 0 {
+                    BarMark(
+                        x: .value("Date", b.date, unit: unitComp),
+                        yStart: .value("Deep", dTop),
+                        yEnd: .value("Core", cTop),
+                        width: .ratio(barRatio)
+                    )
+                    .foregroundStyle(AppTheme.Colors.barGradient(for: AppTheme.Colors.sleepCore, dimmed: isDimmed))
+                }
+                if b.remHours > 0 {
+                    BarMark(
+                        x: .value("Date", b.date, unit: unitComp),
+                        yStart: .value("Core", cTop),
+                        yEnd: .value("REM", rTop),
+                        width: .ratio(barRatio)
+                    )
+                    .foregroundStyle(AppTheme.Colors.barGradient(for: AppTheme.Colors.sleepREM, dimmed: isDimmed))
+                    .cornerRadius(b.awakeHours > 0 ? 0 : 4)
+                }
+                if b.awakeHours > 0 {
+                    BarMark(
+                        x: .value("Date", b.date, unit: unitComp),
+                        yStart: .value("REM", rTop),
+                        yEnd: .value("Awake", aTop),
+                        width: .ratio(barRatio)
+                    )
+                    .foregroundStyle(AppTheme.Colors.barGradient(for: AppTheme.Colors.sleepAwake, dimmed: isDimmed))
+                    .cornerRadius(4)
+                }
+            }
+
+            if data.comparisonPoints.count >= 2 {
+                ForEach(data.comparisonPoints) { compPt in
+                    LineMark(
+                        x: .value("Date", compPt.date),
+                        y: .value("Comparison", compPt.value),
+                        series: .value("Overlay", "Comp")
+                    )
+                    .foregroundStyle(AppTheme.Colors.teal.opacity(0.85))
+                    .lineStyle(StrokeStyle(lineWidth: 2.0, lineCap: .round, lineJoin: .round, dash: [5, 4]))
+                    .interpolationMethod(.catmullRom)
+                }
+            } else if data.comparisonPoints.count == 1, let only = data.comparisonPoints.first {
+                PointMark(
+                    x: .value("Date", only.date),
+                    y: .value("Comparison", only.value)
+                )
+                .foregroundStyle(AppTheme.Colors.teal)
+                .symbolSize(36)
+            }
+
+            if !data.window.hasComparison, let avgSec = data.averageAsleepSeconds, avgSec > 0 {
+                RuleMark(y: .value("Avg", avgSec / 3600.0))
+                    .foregroundStyle(AppTheme.Colors.teal.opacity(0.75))
+                    .lineStyle(StrokeStyle(lineWidth: 1.25, dash: [4, 4]))
+            }
+
+            if let selected = selectedNightBucket {
+                RuleMark(x: .value("Selected", selected.plotDate))
+                    .foregroundStyle(AppTheme.Colors.sleepCore.opacity(0.40))
+                    .lineStyle(StrokeStyle(lineWidth: 1.25))
+            }
+        }
+        .chartXScale(domain: data.window.xAxisDomain)
+        .chartYScale(domain: data.yAxisDomain)
+        .chartXAxis {
+            MultiScaleComparisonLineChart.multiScaleXAxis(scale: data.window.scale)
+        }
+        .chartYAxis {
+            AxisMarks(position: .trailing, values: .automatic(desiredCount: 4)) { value in
+                AxisGridLine(stroke: AppTheme.Layout.gridStroke)
+                    .foregroundStyle(AppTheme.Colors.gridLine)
+                AxisValueLabel {
+                    if let hrs = value.as(Double.self) {
+                        Text("\(Int(hrs.rounded()))h")
+                            .font(.system(size: 10, weight: .medium, design: .rounded))
+                            .foregroundColor(.secondary)
+                            .monospacedDigit()
+                    }
+                }
+            }
+        }
+        .chartLegend(.hidden)
+        .chartOverlay { proxy in
+            DateChartScrubOverlay(
+                proxy: proxy,
+                onScrubDate: { date in
+                    let hit = data.nearestBucket(to: date)
+                    if hit != selectedNightBucket {
+                        selectedNightBucket = hit
+                    }
+                },
+                onEnd: {
+                    if selectedNightBucket != nil {
+                        withAnimation(AppTheme.Animations.scrubRelease) {
+                            selectedNightBucket = nil
+                        }
+                    }
+                }
+            )
+        }
+        .disableChartAxisAnimations()
     }
 
     private func sleepHypnogramChart(_ data: Sleep24hSummary) -> some View {

@@ -347,6 +347,27 @@ test('Issue #14: public/app.js encodes all query parameters via URLSearchParams'
         }),
       };
     }
+    if (url.startsWith('/api/series?')) {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          ok: true,
+          series: [
+            {
+              key: 'out.basal',
+              label: 'Basal',
+              unit: 'kcal',
+              points: [
+                { key: '2026-W41', from: '2026-10-05', to: '2026-10-11', value: 14000, provisional: false },
+                { key: '2026-W42', from: '2026-10-12', to: '2026-10-18', value: 14500, provisional: false },
+                { key: '2026-W43', from: '2026-10-19', to: '2026-10-25', value: 13800, provisional: true },
+              ],
+            },
+          ],
+        }),
+      };
+    }
     return {
       ok: true,
       status: 200,
@@ -759,4 +780,239 @@ test('Issue #10: tzOffsetMinutes handles local midnight accurately and partsToUt
     year: '2026', month: '06', day: '30', hour: '24', minute: '00', second: '00',
   });
   assert.strictEqual(advanced, Date.UTC(2026, 6, 1, 0, 0, 0));
+});
+
+/* ── Audit Remediations: Missing DB resilience, calendar bounds, TZ math, security, charts ── */
+
+test('Audit DASH-P0-1: missing health-log.sqlite degrades gracefully and missing datadonor.sqlite rejects without hanging', async () => {
+  const intake = require('../src/providers/intake');
+  const missingHealth = open(path.join(os.tmpdir(), `nonexistent-health-${Date.now()}.sqlite`));
+  assert.strictEqual((await intake.byDay(missingHealth, '2026-10-01', '2026-10-17')).size, 0);
+  assert.strictEqual((await intake.targetsByDay(missingHealth, '2026-10-01', '2026-10-17')).size, 0);
+  assert.strictEqual((await intake.recsByDay(missingHealth, '2026-10-01', '2026-10-17')).size, 0);
+  assert.deepStrictEqual(await intake.coverage(missingHealth), { first: null, last: null, rows: 0 });
+
+  const missingDd = open(path.join(os.tmpdir(), `nonexistent-dd-${Date.now()}.sqlite`));
+  await assert.rejects(() => energy.byDay(missingDd, 0, '2026-10-01', '2026-10-17'), /SQLITE_CANTOPEN/);
+});
+
+test('Audit DASH-P0-2 & DASH-P1-2: impossible dates, year-9999 overflow, and prototype metric keys return 400 immediately', async () => {
+  assert.strictEqual(time.isValidIsoDay('2026-02-28'), true);
+  assert.strictEqual(time.isValidIsoDay('2024-02-29'), true);
+  assert.strictEqual(time.isValidIsoDay('2026-02-29'), false);
+  assert.strictEqual(time.isValidIsoDay('2026-02-31'), false);
+  assert.strictEqual(time.isValidIsoDay('2026-99-99'), false);
+  assert.strictEqual(time.isValidIsoDay('9999-12-31'), false);
+  assert.strictEqual(time.daysBetween('2026-10-01', '2026-10-05').length, 5);
+
+  const summaryRoute = api.ROUTES.find((r) => r.path === '/api/summary');
+  for (const [from, to] of [
+    ['2026-02-31', '2026-03-05'],
+    ['2026-99-99', '2026-99-99'],
+    ['9999-12-25', '9999-12-31'],
+  ]) {
+    const out = await summaryRoute.handler(new URLSearchParams({ from, to }), {});
+    assert.strictEqual(out.status, 400, `expected 400 for ${from}..${to}`);
+  }
+
+  const providers = require('../src/providers');
+  assert.strictEqual(providers.get('toString'), null);
+  assert.strictEqual(providers.get('constructor'), null);
+  assert.strictEqual(providers.get('__proto__'), null);
+  assert.ok(providers.get('out.active'));
+
+  const seriesRoute = api.ROUTES.find((r) => r.path === '/api/series');
+  const protoRes = await seriesRoute.handler(
+    new URLSearchParams({ metric: 'toString,constructor', from: '2026-10-01', to: '2026-10-05' }),
+    {},
+  );
+  assert.strictEqual(protoRes.status, 400);
+});
+
+test('Audit DASH-P2-1: half-hour and 45-minute IANA timezones preserve exact minute offsets', () => {
+  assert.strictEqual(time.offsetHoursFor('Asia/Kolkata', new Date('2026-07-01T00:00:00Z')), 5.5);
+  assert.strictEqual(time.shiftMod(5.5), "'+330 minutes'");
+  assert.strictEqual(time.shiftMod(-3.5), "'-210 minutes'");
+  assert.strictEqual(time.offsetHoursFor('Invalid/Zone', new Date('2026-07-01T00:00:00Z')), 0);
+
+  const bounds = time.sargableUtcBounds('2026-10-17', '2026-10-17');
+  assert.deepStrictEqual(bounds, ['2026-10-15', '2026-10-19~']);
+});
+
+test('Audit DASH-P0-3: handleRequest enforces optional DASH_TOKEN auth and emits CSP & security headers', async () => {
+  const cfg = require('../src/config');
+  const { handleRequest } = require('../app');
+  const origToken = cfg.authToken;
+
+  function invokeHttp(urlPath, headers = {}) {
+    return new Promise((resolve) => {
+      const res = {
+        statusCode: null,
+        headers: {},
+        headersSent: false,
+        body: '',
+        writeHead(code, hdrs = {}) {
+          this.statusCode = code;
+          this.headers = hdrs;
+          this.headersSent = true;
+        },
+        end(chunk) {
+          this.body = chunk ? String(chunk) : '';
+          resolve(this);
+        },
+      };
+      handleRequest({ method: 'GET', url: urlPath, headers: { host: '127.0.0.1:8787', ...headers } }, res);
+    });
+  }
+
+  assert.strictEqual(cfg.bindHost, process.env.DASH_HOST || '127.0.0.1');
+
+  try {
+    cfg.authToken = 'super-secret-dash-token';
+    const healthOk = await invokeHttp('/healthz');
+    assert.strictEqual(healthOk.statusCode, 200, '/healthz stays unauthenticated for liveness probes');
+
+    const unauth = await invokeHttp('/');
+    assert.strictEqual(unauth.statusCode, 401);
+
+    const wrongAuth = await invokeHttp('/', { authorization: 'Bearer wrong' });
+    assert.strictEqual(wrongAuth.statusCode, 401);
+
+    const authedShell = await invokeHttp('/', { authorization: 'Bearer super-secret-dash-token' });
+    assert.strictEqual(authedShell.statusCode, 200);
+    assert.match(authedShell.headers['Content-Security-Policy'], /default-src 'self'/);
+    assert.strictEqual(authedShell.headers['X-Frame-Options'], 'DENY');
+    assert.strictEqual(authedShell.headers['X-Content-Type-Options'], 'nosniff');
+    assert.ok(authedShell.body.includes('color-scheme'));
+  } finally {
+    cfg.authToken = origToken;
+  }
+});
+
+test('Audit DASH-P1-9 & DASH-PERF-3: week-grain zoom emits ISO dates, right-axis bar uses right scale, resize redraws locally', async () => {
+  const appSrc = fs.readFileSync(path.join(__dirname, '..', 'public', 'app.js'), 'utf8');
+  const chartsSrc = fs.readFileSync(path.join(__dirname, '..', 'public', 'charts.js'), 'utf8');
+  const { document, elementsById } = createMockDom();
+
+  const windowListeners = {};
+  const dispatchedEvents = [];
+  document.dispatchEvent = (ev) => dispatchedEvents.push(ev);
+
+  let fetchCalls = 0;
+  const fetchMock = async (url) => {
+    fetchCalls += 1;
+    if (url === '/api/meta') {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          ok: true,
+          timezone: 'UTC',
+          offset_hours: 0,
+          today: '2026-10-17',
+          metrics: [],
+          coverage: { food: { first: '2026-10-01' }, energy: { first: '2026-10-01' } },
+          quality: { lag_warning: false },
+        }),
+      };
+    }
+    if (url.startsWith('/api/series?')) {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          ok: true,
+          series: [
+            {
+              key: 'out.basal',
+              label: 'Basal',
+              unit: 'kcal',
+              points: [
+                { key: '2026-W41', from: '2026-10-05', to: '2026-10-11', value: 14000, provisional: false },
+                { key: '2026-W42', from: '2026-10-12', to: '2026-10-18', value: 14500, provisional: false },
+                { key: '2026-W43', from: '2026-10-19', to: '2026-10-25', value: 13800, provisional: true },
+              ],
+            },
+          ],
+        }),
+      };
+    }
+    return {
+      ok: true,
+      status: 200,
+      json: async () => ({
+        ok: true,
+        from: '2026-10-05',
+        to: '2026-10-17',
+        days: 13,
+        days_complete: 12,
+        days_provisional: 1,
+        energy: { intake_avg_kcal: 2000, expenditure_avg_kcal: 2200, net_avg_kcal: -200, balance_days: 12 },
+        weight: { delta_lb: -1, rate_lb_per_week: -0.5, start_trend_lb: 180, end_trend_lb: 179 },
+        macros: { protein_avg_g: 150, protein_target_avg_g: 160, fiber_avg_g: 30 },
+        recovery: { sleep_avg_hr: 7.5, rhr_avg_bpm: 52, hrv_avg_ms: 65, workouts: 4, workout_minutes: 180 },
+        series: [
+          { date: '2026-W41', from: '2026-10-05', to: '2026-10-11', provisional: false, intake: { kcal: 2000 }, out: { total: 2200 }, weight: {}, workouts: {} },
+          { date: '2026-W42', from: '2026-10-12', to: '2026-10-18', provisional: false, intake: { kcal: 2100 }, out: { total: 2300 }, weight: {}, workouts: {} },
+          { date: '2026-W43', from: '2026-10-19', to: '2026-10-25', provisional: true, intake: { kcal: 1950 }, out: { total: 2150 }, weight: {}, workouts: {} },
+        ],
+      }),
+    };
+  };
+
+  const sandbox = {
+    window: {
+      location: { pathname: '/', search: '?from=2026-10-05&to=2026-10-25&grain=week' },
+      history: { replaceState() {} },
+      addEventListener(ev, fn) { windowListeners[ev] = fn; },
+      devicePixelRatio: 1,
+      requestAnimationFrame(fn) { fn(); return 1; },
+      cancelAnimationFrame() {},
+    },
+    document,
+    fetch: fetchMock,
+    URLSearchParams,
+    CustomEvent: class CustomEvent { constructor(t, d) { this.type = t; this.detail = d && d.detail; } },
+    performance: { now: () => 0 },
+  };
+  vm.runInNewContext(chartsSrc, sandbox);
+  sandbox.Charts = sandbox.window.Charts;
+  vm.runInNewContext(appSrc, sandbox);
+  await new Promise((r) => setTimeout(r, 25));
+
+  const fetchesBeforeResize = fetchCalls;
+  assert.ok(windowListeners.resize, 'window resize listener registered');
+  windowListeners.resize();
+  assert.strictEqual(fetchCalls, fetchesBeforeResize, 'window resize redraws locally without re-fetching API');
+
+  /* Simulate drag-zoom across week-grain bars on c-energy: must emit ISO YYYY-MM-DD, not "2026-W41". */
+  const energyCanvas = elementsById.get('c-energy');
+  energyCanvas.dispatchEvent = (ev) => dispatchedEvents.push(ev);
+  sandbox.window.Charts.attach(energyCanvas);
+  energyCanvas.listeners.mousedown[0]({ button: 0, clientX: 60 });
+  energyCanvas.listeners.mouseup[0]({ clientX: 540 });
+  const zoomEv = dispatchedEvents.find((e) => e.type === 'chart-zoom');
+  assert.ok(zoomEv, 'dispatched chart-zoom event');
+  assert.strictEqual(zoomEv.detail.from, '2026-10-05');
+  assert.strictEqual(zoomEv.detail.to, '2026-10-25');
+
+  /* Verify right-axis bar series renders against yRight rather than yLeft. */
+  const fillRectHeights = [];
+  const customCanvas = elementsById.get('c-custom');
+  customCanvas.getContext = () => ({
+    setTransform() {}, clearRect() {}, fillText() {}, beginPath() {}, moveTo() {}, lineTo() {},
+    stroke() {}, arc() {}, fill() {}, save() {}, restore() {}, setLineDash() {},
+    measureText: () => ({ width: 20 }),
+    fillRect(_x, _y, _w, h) { fillRectHeights.push(h); },
+  });
+  sandbox.window.Charts.render(customCanvas, {
+    labels: ['2026-10-05'],
+    series: [
+      { kind: 'line', name: 'Kcal', unit: 'kcal', color: '#f00', values: [2500] },
+      { kind: 'bar', axis: 'right', name: 'Sessions', unit: 'count', color: '#0f0', values: [2] },
+    ],
+  });
+  // Plot height is 240 - 18 - 26 = 196. If mapped on yLeft (0..2750), height would be <1px;
+  // mapped on yRight (0..2.2), bar height is >150px!
+  assert.ok(fillRectHeights.some((h) => h > 120), `right-axis bar rendered at full right-axis height (${fillRectHeights})`);
 });

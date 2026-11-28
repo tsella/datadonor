@@ -1,5 +1,6 @@
 import SwiftUI
 import Charts
+import HealthKit
 
 enum OvernightVitalKind: String, CaseIterable, Identifiable, Equatable, Sendable, Codable {
     case wristTemp
@@ -342,21 +343,64 @@ struct OvernightVitals7dSummary: Equatable, Sendable, Codable {
 
     // MARK: - Series Builders
 
-    private static func groupDailyAverages(
+    /// Maps an overnight sample timestamp to its wake-morning calendar day by shifting `+4h`
+    /// (so pre-midnight sleep between 20:00 and 23:59 groups with post-midnight sleep on the
+    /// same night rather than splitting one night across two calendar days), clamped to `todayStart`
+    /// so late-evening checks before midnight stay inside the 7-day chart domain.
+    internal static func overnightWakeDay(
+        for sampleDate: Date,
+        todayStart: Date,
+        calendar: Calendar
+    ) -> Date {
+        let shifted = calendar.date(byAdding: .hour, value: 4, to: sampleDate)
+            ?? sampleDate.addingTimeInterval(4 * 3600)
+        let wakeDay = calendar.startOfDay(for: shifted)
+        return min(todayStart, wakeDay)
+    }
+
+    internal static func groupDailyAverages(
         samples: [TimedQuantitySample],
         from start: Date,
         to end: Date,
-        calendar: Calendar
+        todayStart: Date,
+        calendar: Calendar,
+        allowZero: Bool = false
     ) -> [(day: Date, value: Double)] {
         var buckets: [Date: [Double]] = [:]
-        for sample in samples where sample.value.isFinite && sample.date >= start && sample.date <= end && sample.value > 0 {
-            let day = calendar.startOfDay(for: sample.date)
+        for sample in samples where sample.value.isFinite && sample.date >= start && sample.date <= end && (allowZero ? sample.value >= 0 : sample.value > 0) {
+            let day = overnightWakeDay(for: sample.date, todayStart: todayStart, calendar: calendar)
             buckets[day, default: []].append(sample.value)
         }
         return buckets.keys.sorted().compactMap { day in
             guard let vals = buckets[day], !vals.isEmpty else { return nil }
             return (day, vals.reduce(0, +) / Double(vals.count))
         }
+    }
+
+    /// Computes identical daily-averaged wrist temperature today + 14-day baseline values for
+    /// `ReadinessSummary` so Readiness and Overnight Vitals never disagree on `°C` delta.
+    internal static func wristTemperatureReadinessInputs(
+        samples: [TimedQuantitySample],
+        now: Date,
+        calendar: Calendar = .current
+    ) -> (todayC: Double?, baseline14dC: Double?) {
+        let todayStart = calendar.startOfDay(for: now)
+        let start14d = calendar.date(byAdding: .day, value: -13, to: todayStart)
+            ?? todayStart.addingTimeInterval(-13 * 86_400)
+        let daily14 = groupDailyAverages(
+            samples: samples,
+            from: start14d,
+            to: now,
+            todayStart: todayStart,
+            calendar: calendar,
+            allowZero: false
+        )
+        guard let latest = daily14.last else { return (nil, nil) }
+        let recencyFloor = calendar.startOfDay(for: now.addingTimeInterval(-48 * 3600))
+        guard latest.day >= recencyFloor else { return (nil, nil) }
+        let baselinePool = daily14.count >= 4 ? Array(daily14.dropLast()) : daily14
+        let baselineC = baselinePool.reduce(0) { $0 + $1.value } / Double(baselinePool.count)
+        return (latest.value, baselineC)
     }
 
     private static func buildWristTempSeries(
@@ -366,7 +410,15 @@ struct OvernightVitals7dSummary: Equatable, Sendable, Codable {
         now: Date,
         calendar: Calendar
     ) -> OvernightVitalSeries {
-        let daily14 = groupDailyAverages(samples: samples, from: start14d, to: now, calendar: calendar)
+        let todayStart = calendar.startOfDay(for: now)
+        let daily14 = groupDailyAverages(
+            samples: samples,
+            from: start14d,
+            to: now,
+            todayStart: todayStart,
+            calendar: calendar,
+            allowZero: false
+        )
         guard !daily14.isEmpty else {
             return OvernightVitalSeries(
                 kind: .wristTemp,
@@ -434,7 +486,15 @@ struct OvernightVitals7dSummary: Equatable, Sendable, Codable {
         clampMin: Double,
         clampMax: Double
     ) -> OvernightVitalSeries {
-        let daily14 = groupDailyAverages(samples: samples, from: start14d, to: now, calendar: calendar)
+        let todayStart = calendar.startOfDay(for: now)
+        let daily14 = groupDailyAverages(
+            samples: samples,
+            from: start14d,
+            to: now,
+            todayStart: todayStart,
+            calendar: calendar,
+            allowZero: kind == .breathingDisturbances
+        )
         guard !daily14.isEmpty else {
             return OvernightVitalSeries(
                 kind: kind,
@@ -501,14 +561,39 @@ struct OvernightVitalsCardView: View {
     let summary: OvernightVitals7dSummary?
     let isAuthorized: Bool
     let isLoading: Bool
+    var vitalsStore: HealthVitalsStore? = nil
+    var healthStore: HKHealthStore? = nil
 
     @AppStorage("cardCollapsed_overnightVitals") private var isCollapsed = false
     @State private var selectedKind: OvernightVitalKind?
     @State private var selectedPoint: OvernightVitalPoint?
+    @State private var scale: ChartTimeScale = .week
+    @State private var periodOffset: Int = 0
+    @State private var comparisonMode: PeriodComparisonMode = .off
+    @State private var explorerSummary: ComparisonMetricSummary?
+    @State private var isExplorerLoading = false
+    @State private var selectedExplorerPoint: TimeSeriesBucketPoint?
+
+    private var isDefaultWindow: Bool {
+        scale == .week && periodOffset == 0 && comparisonMode == .off
+    }
+
+    private var resolvedWindow: ResolvedPeriodWindow {
+        ResolvedPeriodWindow.resolve(
+            scale: scale,
+            periodOffset: periodOffset,
+            comparison: comparisonMode
+        )
+    }
+
+    private var queryTaskKey: String {
+        "\(activeKind.rawValue)|\(scale.rawValue)|\(periodOffset)|\(comparisonMode.rawValue)|\(isAuthorized)"
+    }
 
     var body: some View {
         let kind = activeKind
         let activeSeries = summary?.series(for: kind)
+        let window = explorerSummary?.window ?? resolvedWindow
 
         CollapsibleCard(isCollapsed: $isCollapsed, accessibilityTitle: "Overnight Vitals") {
             VStack(alignment: .leading, spacing: 5) {
@@ -521,14 +606,14 @@ struct OvernightVitalsCardView: View {
                         .foregroundColor(.primary)
                 }
 
-                Text(subtitleText(kind: kind))
+                Text(subtitleText(kind: kind, window: window))
                     .font(.caption)
                     .foregroundColor(.secondary)
                     .monospacedDigit()
                     .lineLimit(2)
             }
         } headerTrailing: {
-            if let point = selectedPoint {
+            if isDefaultWindow, let point = selectedPoint {
                 Text(kind.formatValue(point.value))
                     .font(.system(.title3, design: .rounded).weight(.bold))
                     .foregroundColor(point.outlierState.isOutlier ? AppTheme.Colors.coral : kind.tint)
@@ -536,6 +621,14 @@ struct OvernightVitalsCardView: View {
                     .contentTransition(.numericText())
                     .padding(.top, 1)
                     .animation(AppTheme.Animations.readoutUpdate, value: point.id)
+            } else if !isDefaultWindow, let val = selectedExplorerPoint?.value ?? explorerSummary?.primaryAverage {
+                Text(kind.formatValue(val))
+                    .font(.system(.title3, design: .rounded).weight(.bold))
+                    .foregroundColor(kind.tint)
+                    .monospacedDigit()
+                    .contentTransition(.numericText())
+                    .padding(.top, 1)
+                    .animation(AppTheme.Animations.readoutUpdate, value: val)
             } else if let summary, summary.hasAnyData {
                 HStack(spacing: 4) {
                     Image(systemName: summary.watchStatus.symbolName)
@@ -558,51 +651,127 @@ struct OvernightVitalsCardView: View {
             }
         } content: {
             if !isAuthorized {
-                Text("Grant Health access to monitor 7-day wrist temperature, respiratory rate, and blood oxygen baselines.")
+                Text("Grant Health access to monitor wrist temperature, respiratory rate, and blood oxygen baselines.")
                     .font(.subheadline)
                     .foregroundColor(.secondary)
                     .padding(.vertical, 8)
             } else {
                 metricTilesGrid(activeKind: kind)
 
-                if let summary, let activeSeries, !activeSeries.isEmpty {
-                    vitalsChart(summary: summary, kind: kind, series: activeSeries)
-                        .frame(height: 185)
+                PeriodComparisonBar(
+                    scale: $scale,
+                    periodOffset: $periodOffset,
+                    comparisonMode: $comparisonMode,
+                    window: window,
+                    accent: kind.tint,
+                    deltaBadgeText: explorerDeltaText(kind: kind, window: window),
+                    deltaBadgeColor: .secondary
+                )
+
+                if isDefaultWindow {
+                    if let summary, let activeSeries, !activeSeries.isEmpty {
+                        vitalsChart(summary: summary, kind: kind, series: activeSeries)
+                            .frame(height: 185)
+
+                        HStack(spacing: 12) {
+                            legendBandChip(color: AppTheme.Colors.emerald, label: "Typical")
+                            if activeSeries.hasAnyOutlier {
+                                legendDotChip(color: AppTheme.Colors.coral, label: "Outlier")
+                            }
+                            legendDashedChip(color: AppTheme.Colors.slateTeal, label: "14d avg")
+                            Spacer(minLength: 4)
+                            Text(selectedPoint == nil ? "Hold & drag" : selectedOutlierLabel)
+                                .font(.caption2)
+                                .foregroundColor(.secondary.opacity(0.85))
+                                .lineLimit(1)
+                        }
+                        .padding(.top, 2)
+                    } else if isLoading {
+                        HStack {
+                            Spacer()
+                            ProgressView()
+                                .padding(.vertical, 48)
+                            Spacer()
+                        }
+                    } else if summary?.hasAnyData == true {
+                        Text("No \(kind.fullTitle) samples recorded in the last 7 days.")
+                            .font(.subheadline)
+                            .foregroundColor(.secondary)
+                            .frame(maxWidth: .infinity, alignment: .center)
+                            .padding(.vertical, 36)
+                    } else {
+                        Text("No overnight wrist temp, respiratory rate, or SpO₂ recorded in the last 7 days.")
+                            .font(.subheadline)
+                            .foregroundColor(.secondary)
+                            .multilineTextAlignment(.center)
+                            .frame(maxWidth: .infinity, alignment: .center)
+                            .padding(.vertical, 36)
+                    }
+                } else if let explorer = explorerSummary, !explorer.isEmpty {
+                    MultiScaleComparisonLineChart(
+                        summary: explorer,
+                        seriesTitle: kind.title,
+                        accent: kind.tint,
+                        formatValue: { kind.formatValue($0) },
+                        formatAxisValue: { kind.formatAxisValue($0) },
+                        selectedPoint: $selectedExplorerPoint
+                    )
+                    .frame(height: 185)
 
                     HStack(spacing: 12) {
-                        legendBandChip(color: AppTheme.Colors.emerald, label: "Typical")
-                        if activeSeries.hasAnyOutlier {
-                            legendDotChip(color: AppTheme.Colors.coral, label: "Outlier")
+                        legendDotChip(color: kind.tint, label: window.primaryShortLabel)
+                        if window.hasComparison, let compShort = window.comparisonShortLabel {
+                            legendDashedChip(color: AppTheme.Colors.slateTeal, label: "vs \(compShort)")
+                        } else if explorer.primaryAverage != nil {
+                            legendDashedChip(color: AppTheme.Colors.slateTeal, label: "Period avg")
                         }
-                        legendDashedChip(color: AppTheme.Colors.slateTeal, label: "14d avg")
                         Spacer(minLength: 4)
-                        Text(selectedPoint == nil ? "Hold & drag" : selectedOutlierLabel)
+                        Text(explorerFooterLabel(kind: kind, explorer: explorer, window: window))
                             .font(.caption2)
                             .foregroundColor(.secondary.opacity(0.85))
+                            .monospacedDigit()
                             .lineLimit(1)
                     }
                     .padding(.top, 2)
-                } else if isLoading {
+                } else if isExplorerLoading || isLoading {
                     HStack {
                         Spacer()
                         ProgressView()
                             .padding(.vertical, 48)
                         Spacer()
                     }
-                } else if summary?.hasAnyData == true {
-                    Text("No \(kind.fullTitle) samples recorded in the last 7 days.")
-                        .font(.subheadline)
-                        .foregroundColor(.secondary)
-                        .frame(maxWidth: .infinity, alignment: .center)
-                        .padding(.vertical, 36)
                 } else {
-                    Text("No overnight wrist temp, respiratory rate, or SpO₂ recorded in the last 7 days.")
+                    Text("No \(kind.fullTitle) samples recorded in \(window.primaryLabel.lowercased()).")
                         .font(.subheadline)
                         .foregroundColor(.secondary)
                         .multilineTextAlignment(.center)
                         .frame(maxWidth: .infinity, alignment: .center)
                         .padding(.vertical, 36)
                 }
+            }
+        }
+        .onChange(of: queryTaskKey) {
+            selectedPoint = nil
+            selectedExplorerPoint = nil
+        }
+        .task(id: queryTaskKey) {
+            guard isAuthorized, !isDefaultWindow,
+                  let vitalsStore, let healthStore else {
+                explorerSummary = nil
+                isExplorerLoading = false
+                return
+            }
+            isExplorerLoading = true
+            let win = resolvedWindow
+            let loaded = await vitalsStore.loadOvernightComparison(
+                healthStore: healthStore,
+                kind: activeKind,
+                window: win
+            )
+            guard !Task.isCancelled else { return }
+            withAnimation(AppTheme.Animations.chartUpdate) {
+                explorerSummary = loaded
+                isExplorerLoading = false
             }
         }
     }
@@ -623,15 +792,67 @@ struct OvernightVitalsCardView: View {
         }
     }
 
-    private func subtitleText(kind: OvernightVitalKind) -> String {
-        if let point = selectedPoint {
-            let isToday = summary?.dayStarts.last.map { Calendar.current.isDate(point.date, inSameDayAs: $0) } ?? false
-            let dayLabel = isToday
-                ? "Today"
-                : point.date.formatted(.dateTime.weekday(.abbreviated).month(.abbreviated).day())
-            return "\(dayLabel) · \(kind.fullTitle)"
+    private func explorerDeltaText(kind: OvernightVitalKind, window: ResolvedPeriodWindow) -> String? {
+        guard !isDefaultWindow, let delta = explorerSummary?.delta else { return nil }
+        let formatted: String
+        switch kind {
+        case .wristTemp:
+            let r = (delta * 10).rounded() / 10
+            formatted = String(format: "%@%.1f°C", r > 0 ? "+" : "", r)
+        case .respiratoryRate:
+            let r = (delta * 10).rounded() / 10
+            formatted = String(format: "%@%.1f br/m", r > 0 ? "+" : "", r)
+        case .bloodOxygen:
+            let r = (delta * 10).rounded() / 10
+            formatted = String(format: "%@%.1f%%", r > 0 ? "+" : "", r)
+        case .breathingDisturbances:
+            let r = (delta * 10).rounded() / 10
+            formatted = String(format: "%@%.1f/hr", r > 0 ? "+" : "", r)
         }
-        return summary?.insight ?? "7-day early-illness baseline watch"
+        if window.hasComparison, let compShort = window.comparisonShortLabel {
+            return "\(formatted) vs \(compShort)"
+        }
+        return formatted
+    }
+
+    private func explorerFooterLabel(
+        kind: OvernightVitalKind,
+        explorer: ComparisonMetricSummary,
+        window: ResolvedPeriodWindow
+    ) -> String {
+        guard let pt = selectedExplorerPoint else { return "Hold & drag" }
+        let tol: TimeInterval = window.scale == .day ? 90 * 60 : (window.scale == .year ? 20 * 86_400 : 18 * 3600)
+        if window.hasComparison,
+           let comp = explorer.nearestComparison(to: pt.date, maxDistance: tol) {
+            let cDate = MultiScaleComparisonLineChart.formatPointDate(comp.originalDate, scale: window.scale)
+            return "\(cDate): \(kind.formatValue(comp.value))"
+        }
+        return MultiScaleComparisonLineChart.formatPointDate(pt.originalDate, scale: window.scale)
+    }
+
+    private func subtitleText(kind: OvernightVitalKind, window: ResolvedPeriodWindow) -> String {
+        if isDefaultWindow {
+            if let point = selectedPoint {
+                let isToday = summary?.dayStarts.last.map { Calendar.current.isDate(point.date, inSameDayAs: $0) } ?? false
+                let dayLabel = isToday
+                    ? "Today"
+                    : point.date.formatted(.dateTime.weekday(.abbreviated).month(.abbreviated).day())
+                return "\(dayLabel) · \(kind.fullTitle)"
+            }
+            return summary?.insight ?? "7-day early-illness baseline watch"
+        }
+
+        if let pt = selectedExplorerPoint {
+            let dStr = MultiScaleComparisonLineChart.formatPointDate(pt.originalDate, scale: window.scale)
+            return "\(dStr) · \(kind.fullTitle)"
+        }
+        if window.hasComparison,
+           let pAvg = explorerSummary?.primaryAverage,
+           let cAvg = explorerSummary?.comparisonAverage,
+           let compShort = window.comparisonShortLabel {
+            return "Avg \(kind.formatValue(pAvg)) vs \(kind.formatValue(cAvg)) (\(compShort))"
+        }
+        return "\(window.primaryLabel) · \(kind.fullTitle)"
     }
 
     @ViewBuilder

@@ -56,12 +56,24 @@ function isValidApiKey(token) {
  * in whichever check comes first. A type absent here is 'Other', which the route
  * drops from the response instead of attributing it to a bucket.
  */
-const TYPE_BUCKETS = {
+const TYPE_BUCKETS = Object.freeze(Object.assign(Object.create(null), {
+    // Heart Rate, Cardiovascular & Clinical Vitals
     HKQuantityTypeIdentifierHeartRate: 'Heart Rate',
     HKQuantityTypeIdentifierRestingHeartRate: 'Heart Rate',
     HKQuantityTypeIdentifierWalkingHeartRateAverage: 'Heart Rate',
     HKQuantityTypeIdentifierHeartRateVariabilitySDNN: 'Heart Rate',
     HKQuantityTypeIdentifierHeartRateRecoveryOneMinute: 'Heart Rate',
+    HKQuantityTypeIdentifierVO2Max: 'Heart Rate',
+    HKQuantityTypeIdentifierOxygenSaturation: 'Heart Rate',
+    HKQuantityTypeIdentifierAtrialFibrillationBurden: 'Heart Rate',
+    HKQuantityTypeIdentifierBloodPressureSystolic: 'Heart Rate',
+    HKQuantityTypeIdentifierBloodPressureDiastolic: 'Heart Rate',
+    HKQuantityTypeIdentifierBodyTemperature: 'Heart Rate',
+    HKQuantityTypeIdentifierBloodGlucose: 'Heart Rate',
+    HKCategoryTypeIdentifierIrregularHeartRhythmEvent: 'Heart Rate',
+    HKCategoryTypeIdentifierHighHeartRateEvent: 'Heart Rate',
+    HKCategoryTypeIdentifierLowHeartRateEvent: 'Heart Rate',
+    // Steps, Mobility, Body & Environment
     HKQuantityTypeIdentifierStepCount: 'Steps',
     HKQuantityTypeIdentifierDistanceWalkingRunning: 'Steps',
     HKQuantityTypeIdentifierWalkingSpeed: 'Steps',
@@ -70,30 +82,56 @@ const TYPE_BUCKETS = {
     HKQuantityTypeIdentifierWalkingDoubleSupportPercentage: 'Steps',
     HKQuantityTypeIdentifierAppleWalkingSteadiness: 'Steps',
     HKQuantityTypeIdentifierFlightsClimbed: 'Steps',
+    HKQuantityTypeIdentifierNumberOfTimesFallen: 'Steps',
+    HKQuantityTypeIdentifierBodyMass: 'Steps',
+    HKQuantityTypeIdentifierHeight: 'Steps',
+    HKQuantityTypeIdentifierBodyMassIndex: 'Steps',
+    HKQuantityTypeIdentifierBodyFatPercentage: 'Steps',
+    HKQuantityTypeIdentifierLeanBodyMass: 'Steps',
+    HKQuantityTypeIdentifierDietaryEnergyConsumed: 'Steps',
+    HKQuantityTypeIdentifierDietaryWater: 'Steps',
+    HKQuantityTypeIdentifierTimeInDaylight: 'Steps',
+    HKQuantityTypeIdentifierEnvironmentalAudioExposure: 'Steps',
+    HKQuantityTypeIdentifierHeadphoneAudioExposure: 'Steps',
+    HKQuantityTypeIdentifierUVExposure: 'Steps',
+    HKCategoryTypeIdentifierEnvironmentalAudioExposureEvent: 'Steps',
+    HKCategoryTypeIdentifierMenstrualFlow: 'Steps',
+    // Sleep, Overnight Vitals & Recovery
     HKCategoryTypeIdentifierSleepAnalysis: 'Sleep',
     HKQuantityTypeIdentifierRespiratoryRate: 'Sleep',
     HKQuantityTypeIdentifierAppleSleepingBreathingDisturbances: 'Sleep',
+    HKQuantityTypeIdentifierAppleSleepingWristTemperature: 'Sleep',
+    HKCategoryTypeIdentifierMindfulSession: 'Sleep',
+    // Workouts, Energy, Stand/Move & Aquatic
     HKWorkoutTypeIdentifier: 'Workouts',
     HKQuantityTypeIdentifierAppleExerciseTime: 'Workouts',
+    HKQuantityTypeIdentifierAppleMoveTime: 'Workouts',
+    HKQuantityTypeIdentifierAppleStandTime: 'Workouts',
+    HKCategoryTypeIdentifierAppleStandHour: 'Workouts',
     HKQuantityTypeIdentifierActiveEnergyBurned: 'Workouts',
     HKQuantityTypeIdentifierBasalEnergyBurned: 'Workouts',
     HKQuantityTypeIdentifierDistanceCycling: 'Workouts',
     HKQuantityTypeIdentifierDistanceSwimming: 'Workouts',
     HKQuantityTypeIdentifierDistanceDownhillSnowSports: 'Workouts',
     HKQuantityTypeIdentifierSwimmingStrokeCount: 'Workouts',
+    HKQuantityTypeIdentifierUnderwaterDepth: 'Workouts',
+    HKQuantityTypeIdentifierWaterTemperature: 'Workouts',
     HKQuantityTypeIdentifierPhysicalEffort: 'Workouts',
     HKQuantityTypeIdentifierWorkoutEffortScore: 'Workouts',
     HKQuantityTypeIdentifierEstimatedWorkoutEffortScore: 'Workouts',
-};
+}));
 
 function bucketForType(type) {
-    return TYPE_BUCKETS[type] || 'Other';
+    return typeof type === 'string' && Object.hasOwn(TYPE_BUCKETS, type)
+        ? TYPE_BUCKETS[type]
+        : 'Other';
 }
 
-// Middleware: API Key Authentication
-fastify.addHook('preHandler', (request, reply, done) => {
+// Middleware: API Key Authentication on `onRequest` (BEFORE body reading, gzip
+// decompression, and JSON.parse so unauthenticated clients cannot trigger memory/CPU amplification).
+fastify.addHook('onRequest', (request, reply, done) => {
     const authHeader = request.headers.authorization;
-    if (!authHeader || !authHeader.startsWith('Bearer ')) {
+    if (typeof authHeader !== 'string' || !authHeader.startsWith('Bearer ')) {
         logger.warn(`Unauthorized request from ${request.ip}`);
         return reply.status(401).send({ error: 'Missing or malformed Authorization header' });
     }
@@ -160,7 +198,8 @@ fastify.get('/api/v1/ping', async (request, reply) => {
 
 // Endpoint: B. Checkpoint Inquiry
 fastify.get('/api/v1/health-sync/checkpoint', async (request, reply) => {
-    const deviceId = request.headers['x-device-id'];
+    const rawDeviceId = request.headers['x-device-id'];
+    const deviceId = typeof rawDeviceId === 'string' ? rawDeviceId.trim() : '';
     if (!deviceId) {
         return reply.status(400).send({ error: 'Missing X-Device-ID header' });
     }
@@ -175,9 +214,9 @@ fastify.get('/api/v1/health-sync/checkpoint', async (request, reply) => {
             'SELECT COALESCE(SUM(record_count), 0) as count FROM daily_sync_stats WHERE device_id = ?',
             deviceId
         );
-        const totalRecords = countRow ? countRow.count : 0;
+        const totalRecords = countRow ? Number(countRow.count) || 0 : 0;
         
-        const checkpoints = {};
+        const checkpoints = Object.create(null);
         for (const row of rows) {
             checkpoints[row.data_type] = row.anchor;
         }
@@ -209,15 +248,34 @@ function enqueueWrite(work) {
     return result.finally(() => { queueDepth -= 1; });
 }
 
-const ISO_TIMESTAMP_RE = /^(\d{4})-(\d{2})-(\d{2})T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?$/i;
+const ISO_TIMESTAMP_RE = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?(?:Z|([+-])(\d{2}):?(\d{2}))?$/i;
 
-function isValidIsoTimestamp(value) {
-    if (typeof value !== 'string') return false;
+function parseIsoTimestampMs(value) {
+    if (typeof value !== 'string') return NaN;
     const match = ISO_TIMESTAMP_RE.exec(value);
-    if (!match) return false;
+    if (!match) return NaN;
     const year = Number(match[1]);
     const month = Number(match[2]);
     const day = Number(match[3]);
+    const hour = Number(match[4]);
+    const minute = Number(match[5]);
+    const second = match[6] !== undefined ? Number(match[6]) : 0;
+
+    // Reject hour 24 (which JS Date rolls to the next day while substr(1,10) stays on the
+    // previous day) and out-of-range clock components.
+    if (hour > 23 || minute > 59 || second > 59 || year < 1900 || year > 2200) {
+        return NaN;
+    }
+
+    // SQLite's date()/datetime() rejects timezone offsets outside [-14:00, +14:00].
+    if (match[7] !== undefined) {
+        const offHours = Number(match[8]);
+        const offMinutes = Number(match[9]);
+        if (offMinutes > 59 || offHours * 60 + offMinutes > 14 * 60) {
+            return NaN;
+        }
+    }
+
     // Verify the calendar date directly: JS Date silently rolls over impossible
     // dates (e.g. 2026-02-31 -> 2026-03-03), and checking UTC components of the
     // full timestamp would false-fail valid offset timestamps near midnight.
@@ -228,49 +286,97 @@ function isValidIsoTimestamp(value) {
         calendarDate.getUTCMonth() !== month - 1 ||
         calendarDate.getUTCDate() !== day
     ) {
-        return false;
+        return NaN;
     }
-    const parsed = new Date(value);
-    return Number.isFinite(parsed.getTime());
+    const normalized = match[7] === undefined && !value.endsWith('Z') && !value.endsWith('z')
+        ? `${value}Z`
+        : value;
+    return Date.parse(normalized);
+}
+
+function isValidIsoTimestamp(value) {
+    return Number.isFinite(parseIsoTimestampMs(value));
 }
 
 fastify.post('/api/v1/health-sync/post', async (request, reply) => {
-    const { device_id, data, anchors, deleted_uuids } = request.body || {};
+    const { device_id: rawDeviceId, data, anchors, deleted_uuids } = request.body || {};
+    const device_id = typeof rawDeviceId === 'string' ? rawDeviceId.trim() : '';
 
-    if (!device_id || typeof device_id !== 'string' || !Array.isArray(data)) {
+    if (!device_id || !Array.isArray(data)) {
         return reply.status(400).send({ error: 'Invalid payload schema' });
+    }
+
+    if (anchors !== undefined && anchors !== null) {
+        if (typeof anchors !== 'object' || Array.isArray(anchors)) {
+            return reply.status(400).send({ error: 'Invalid payload schema: anchors must be an object' });
+        }
+        for (const [k, v] of Object.entries(anchors)) {
+            if (!k || (v !== null && v !== undefined && typeof v !== 'string')) {
+                return reply.status(400).send({ error: `Invalid anchor value for ${k || 'empty key'}` });
+            }
+        }
+    }
+
+    if (deleted_uuids !== undefined && deleted_uuids !== null && !Array.isArray(deleted_uuids)) {
+        return reply.status(400).send({ error: 'Invalid payload schema: deleted_uuids must be an array' });
     }
 
     // Validate all required fields in a single pass. Every record must carry a uuid
     // (SQLite treats NULLs as distinct in a UNIQUE index, so ON CONFLICT(uuid) silently
     // fails to dedupe them), valid ISO start_date/end_date timestamps (rejecting
-    // impossible calendar dates like 2026-02-31 or 2026-99-99), and non-null
-    // type/value (to avoid NOT NULL 500s or storing literal "undefined").
+    // impossible calendar dates like 2026-02-31 or 2026-99-99), and scalar string/number
+    // value/unit/source (to avoid NOT NULL 500s or storing "[object Object]").
     for (let i = 0; i < data.length; i += 1) {
         const m = data[i];
-        if (!m || typeof m.uuid !== 'string' || m.uuid.length === 0) {
+        if (!m || typeof m.uuid !== 'string' || m.uuid.trim().length === 0) {
             return reply.status(400).send({
                 error: `Every metric requires a non-empty uuid (index ${i} is missing one)`
             });
         }
-        if (typeof m.type !== 'string' || m.type.length === 0) {
+        if (typeof m.type !== 'string' || m.type.trim().length === 0) {
             return reply.status(400).send({
                 error: `Metric at index ${i} has a missing or malformed type`
             });
         }
-        if (!isValidIsoTimestamp(m.start_date)) {
+        const startMs = parseIsoTimestampMs(m.start_date);
+        if (!Number.isFinite(startMs)) {
             return reply.status(400).send({
                 error: `Metric at index ${i} has a missing or malformed start_date`
             });
         }
-        if (!isValidIsoTimestamp(m.end_date)) {
+        const endMs = parseIsoTimestampMs(m.end_date);
+        if (!Number.isFinite(endMs)) {
             return reply.status(400).send({
                 error: `Metric at index ${i} has a missing or malformed end_date`
             });
         }
-        if (m.value === undefined || m.value === null) {
+        if (endMs < startMs) {
             return reply.status(400).send({
-                error: `Metric at index ${i} has a missing value`
+                error: `Metric at index ${i} has end_date earlier than start_date`
+            });
+        }
+        const validValue =
+            (typeof m.value === 'string' && m.value.length > 0) ||
+            (typeof m.value === 'number' && Number.isFinite(m.value));
+        if (!validValue) {
+            return reply.status(400).send({
+                error: `Metric at index ${i} has a missing or malformed value`
+            });
+        }
+        if (m.unit !== undefined && m.unit !== null && typeof m.unit !== 'string') {
+            return reply.status(400).send({
+                error: `Metric at index ${i} has a malformed unit`
+            });
+        }
+        if (m.source !== undefined && m.source !== null && typeof m.source !== 'string') {
+            return reply.status(400).send({
+                error: `Metric at index ${i} has a malformed source`
+            });
+        }
+        if (m.metadata !== undefined && m.metadata !== null &&
+            (typeof m.metadata !== 'object' || Array.isArray(m.metadata))) {
+            return reply.status(400).send({
+                error: `Metric at index ${i} has malformed metadata`
             });
         }
     }
@@ -305,7 +411,9 @@ async function ingestPayload({ device_id, data, anchors, deleted_uuids }) {
         // Count only rows that were actually inserted. Counting payload length instead
         // permanently inflates the stats whenever a payload is retried or re-sent, since
         // the insert is idempotent but the stats UPSERT below is additive.
-        const dailyCounts = {};
+        // Use Map keyed by `${date_bucket}\0${data_type}` so prototype keys like `toString`,
+        // `constructor`, or `__proto__` can never collide with Object.prototype.
+        const dailyCounts = new Map();
         let inserted = 0;
         let duplicates = 0;
 
@@ -359,9 +467,8 @@ async function ingestPayload({ device_id, data, anchors, deleted_uuids }) {
             duplicates += chunk.length - insertedRows.length;
 
             for (const row of insertedRows) {
-                if (!dailyCounts[row.date_bucket]) dailyCounts[row.date_bucket] = {};
-                dailyCounts[row.date_bucket][row.data_type] =
-                    (dailyCounts[row.date_bucket][row.data_type] || 0) + 1;
+                const key = `${row.date_bucket}\0${row.data_type}`;
+                dailyCounts.set(key, (dailyCounts.get(key) || 0) + 1);
             }
         }
 
@@ -369,9 +476,9 @@ async function ingestPayload({ device_id, data, anchors, deleted_uuids }) {
         // belonging to another device, and RETURNING gives the exact buckets to decrement
         // in daily_sync_stats.
         let deleted = 0;
-        const deletedCounts = {};
+        const deletedCounts = new Map();
         if (Array.isArray(deleted_uuids) && deleted_uuids.length > 0) {
-            const validUuids = deleted_uuids.filter((u) => typeof u === 'string' && u.length > 0);
+            const validUuids = [...new Set(deleted_uuids.filter((u) => typeof u === 'string' && u.length > 0))];
             const DELETE_CHUNK = 500;
             for (let offset = 0; offset < validUuids.length; offset += DELETE_CHUNK) {
                 const chunk = validUuids.slice(offset, offset + DELETE_CHUNK);
@@ -383,19 +490,19 @@ async function ingestPayload({ device_id, data, anchors, deleted_uuids }) {
                 );
                 deleted += deletedRows.length;
                 for (const row of deletedRows) {
-                    if (!deletedCounts[row.date_bucket]) deletedCounts[row.date_bucket] = {};
-                    deletedCounts[row.date_bucket][row.data_type] =
-                        (deletedCounts[row.date_bucket][row.data_type] || 0) + 1;
+                    const key = `${row.date_bucket}\0${row.data_type}`;
+                    deletedCounts.set(key, (deletedCounts.get(key) || 0) + 1);
                 }
             }
         }
 
         // Batch-upsert positive daily_sync_stats increments.
         const statsValues = [];
-        for (const [dateBucket, types] of Object.entries(dailyCounts)) {
-            for (const [type, count] of Object.entries(types)) {
-                statsValues.push(device_id, dateBucket, type, count);
-            }
+        for (const [compositeKey, count] of dailyCounts.entries()) {
+            const sep = compositeKey.indexOf('\0');
+            const dateBucket = compositeKey.slice(0, sep);
+            const type = compositeKey.slice(sep + 1);
+            statsValues.push(device_id, dateBucket, type, count);
         }
         const STATS_CHUNK_PARAMS = 500 * 4;
         for (let offset = 0; offset < statsValues.length; offset += STATS_CHUNK_PARAMS) {
@@ -410,23 +517,43 @@ async function ingestPayload({ device_id, data, anchors, deleted_uuids }) {
             );
         }
 
-        // Decrement daily_sync_stats for any deleted records.
-        for (const [dateBucket, types] of Object.entries(deletedCounts)) {
-            for (const [type, count] of Object.entries(types)) {
+        // Batch-decrement daily_sync_stats for any deleted records in 500-bucket chunks
+        // (avoids 1,000+ sequential UPDATE round-trips on large multi-day deletions).
+        if (deletedCounts.size > 0) {
+            const decEntries = [...deletedCounts.entries()];
+            const DEC_CHUNK = 500;
+            for (let offset = 0; offset < decEntries.length; offset += DEC_CHUNK) {
+                const chunk = decEntries.slice(offset, offset + DEC_CHUNK);
+                const params = [];
+                for (const [compositeKey, count] of chunk) {
+                    const sep = compositeKey.indexOf('\0');
+                    params.push(device_id, compositeKey.slice(0, sep), compositeKey.slice(sep + 1), count);
+                }
                 await db.run(
-                    `UPDATE daily_sync_stats
-                        SET record_count = MAX(0, record_count - ?)
-                      WHERE device_id = ? AND date_bucket = ? AND data_type = ?`,
-                    [count, device_id, dateBucket, type]
+                    `WITH dec(dev, bucket, dtype, cnt) AS (
+                         VALUES ${new Array(chunk.length).fill('(?,?,?,?)').join(',')}
+                     )
+                     UPDATE daily_sync_stats
+                        SET record_count = MAX(0, record_count - (
+                            SELECT cnt FROM dec
+                             WHERE dec.dev = daily_sync_stats.device_id
+                               AND dec.bucket = daily_sync_stats.date_bucket
+                               AND dec.dtype = daily_sync_stats.data_type
+                        ))
+                      WHERE (device_id, date_bucket, data_type) IN (
+                          SELECT dev, bucket, dtype FROM dec
+                      )`,
+                    params
                 );
             }
         }
 
         // Batch-upsert Sync Checkpoints.
-        if (anchors && typeof anchors === 'object') {
+        if (anchors && typeof anchors === 'object' && !Array.isArray(anchors)) {
             const anchorValues = [];
             for (const [dataType, anchorValue] of Object.entries(anchors)) {
-                if (anchorValue) {
+                if (typeof dataType === 'string' && dataType.length > 0 &&
+                    typeof anchorValue === 'string' && anchorValue.length > 0) {
                     anchorValues.push(device_id, dataType, anchorValue);
                 }
             }
@@ -466,17 +593,20 @@ async function ingestPayload({ device_id, data, anchors, deleted_uuids }) {
 
 // Endpoint: D. Analytics Stats
 fastify.get('/api/v1/health-sync/stats', async (request, reply) => {
-    const scope = request.query.scope || 'device';
+    const rawScope = request.query.scope;
+    const scope = rawScope === undefined ? 'device' : rawScope;
     if (scope !== 'device' && scope !== 'all') {
         return reply.status(400).send({ error: 'Invalid scope' });
     }
 
-    const deviceId = request.headers['x-device-id'];
+    const rawDeviceId = request.headers['x-device-id'];
+    const deviceId = typeof rawDeviceId === 'string' ? rawDeviceId.trim() : '';
     if (scope === 'device' && !deviceId) {
         return reply.status(400).send({ error: 'Missing X-Device-ID header' });
     }
 
-    const timeScale = request.query.timeScale || 'days';
+    const rawTimeScale = request.query.timeScale;
+    const timeScale = rawTimeScale === undefined ? 'days' : rawTimeScale;
     const db = await getDb();
 
     const whereClause = scope === 'all'
@@ -521,25 +651,26 @@ fastify.get('/api/v1/health-sync/stats', async (request, reply) => {
     try {
         const rows = await db.all(query, ...params);
 
-        // Map raw identifiers to UI Buckets
-        const mapTypeToBucket = (type) => bucketForType(type);
-
-        const aggregated = {};
+        const aggregated = new Map();
         let totalRecords = 0;
         for (const row of rows) {
-            totalRecords += row.count || 0;
-            const bucket = mapTypeToBucket(row.data_type);
-            if (!row.date || typeof row.date !== 'string' || bucket === 'Other' || !row.count) continue;
+            const count = Number(row.count);
+            if (!Number.isFinite(count) || count <= 0) continue;
+            totalRecords += count;
+            const bucket = bucketForType(row.data_type);
+            if (!row.date || typeof row.date !== 'string' || bucket === 'Other') continue;
 
-            const key = `${row.date}_${bucket}`;
-            if (!aggregated[key]) {
-                aggregated[key] = { date: row.date, type: bucket, count: 0 };
+            const key = `${row.date}\0${bucket}`;
+            const existing = aggregated.get(key);
+            if (existing) {
+                existing.count += count;
+            } else {
+                aggregated.set(key, { date: row.date, type: bucket, count });
             }
-            aggregated[key].count += row.count;
         }
 
         return {
-            stats: Object.values(aggregated).sort((a, b) => String(a.date).localeCompare(String(b.date))),
+            stats: [...aggregated.values()].sort((a, b) => String(a.date).localeCompare(String(b.date))),
             total_records: totalRecords,
         };
     } catch (err) {
@@ -585,15 +716,19 @@ const start = async () => {
         await fastify.listen({ port: config.server.port, host: config.server.host });
         logger.info(`🚀 DataDonor Fastify HTTPS Server running on https://${config.server.host}:${config.server.port}`);
         
-        // Broadcast mDNS Bonjour service
-        bonjour = new Bonjour.Bonjour();
-        bonjour.publish({ 
-            name: 'DataDonor Backend', 
-            type: 'datadonor', 
-            protocol: 'tcp', 
-            port: config.server.port 
-        });
-        logger.info('📡 mDNS _datadonor._tcp service is actively broadcasting');
+        // Broadcast mDNS Bonjour service unless bound strictly to loopback or disabled
+        const hostLower = String(config.server.host || '').toLowerCase();
+        const isLoopbackOnly = hostLower === '127.0.0.1' || hostLower === '::1' || hostLower === 'localhost';
+        if (config.server.mdns !== false && !isLoopbackOnly) {
+            bonjour = new Bonjour.Bonjour();
+            bonjour.publish({ 
+                name: 'DataDonor Backend', 
+                type: 'datadonor', 
+                protocol: 'tcp', 
+                port: config.server.port 
+            });
+            logger.info('📡 mDNS _datadonor._tcp service is actively broadcasting');
+        }
     } catch (err) {
         logger.error(`Server failed to start: ${err.message}`);
         process.exit(1);

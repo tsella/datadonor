@@ -17,7 +17,7 @@ const logFormat = winston.format.combine(
 );
 
 const LOG_DIR = process.env.DATADONOR_LOG_DIR || path.join(__dirname, 'logs');
-fs.mkdirSync(LOG_DIR, { recursive: true });
+fs.mkdirSync(LOG_DIR, { recursive: true, mode: 0o700 });
 
 const transport = new DailyRotateFile({
     filename: path.join(LOG_DIR, 'datadonor-%DATE%.log'),

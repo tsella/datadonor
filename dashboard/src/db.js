@@ -8,25 +8,51 @@ const sqlite3 = require('sqlite3').verbose();
 const cfg = require('./config');
 
 function open(file) {
-  const db = new sqlite3.Database(file, sqlite3.OPEN_READONLY);
-  /* A missing or unreadable file reports SQLITE_CANTOPEN asynchronously. With no
-     'error' listener Node treats that as unhandled and kills the process, so the
-     socket closes with no response and the browser shows "Load failed" instead of
-     the real cause. Keep the handle alive and let the endpoint answer with an
-     error that names the path. */
+  let resolveOpen;
+  let rejectOpen;
+  const openPromise = new Promise((res, rej) => {
+    resolveOpen = res;
+    rejectOpen = rej;
+  });
+  // Prevent unhandled rejection warnings when nothing queries a missing optional DB yet.
+  openPromise.catch(() => {});
+
+  const db = new sqlite3.Database(file, sqlite3.OPEN_READONLY, (err) => {
+    if (err) {
+      const wrapped = new Error(`cannot open ${file}: ${err.message}`, { cause: err });
+      wrapped.code = err.code || 'SQLITE_CANTOPEN';
+      rejectOpen(wrapped);
+    } else {
+      resolveOpen();
+    }
+  });
+
+  /* Keep an 'error' listener attached so Node never treats asynchronous SQLITE_CANTOPEN
+     events as uncaught process-fatal exceptions, while `_openPromise` ensures `all()` and
+     `get()` immediately reject instead of hanging forever on an unopened handle. */
   db.on('error', (err) => {
     console.error(`[db] cannot use ${file}: ${err.message}`);
   });
+  db._openPromise = openPromise;
   return db;
 }
 
-function all(db, sql, params = []) {
+function isMissingDbError(err) {
+  if (!err) return false;
+  if (err.code === 'SQLITE_CANTOPEN') return true;
+  const msg = String(err.message || '');
+  return /SQLITE_CANTOPEN|unable to open database|no such table/i.test(msg);
+}
+
+async function all(db, sql, params = []) {
+  if (db && db._openPromise) await db._openPromise;
   return new Promise((resolve, reject) => {
     db.all(sql, params, (err, rows) => (err ? reject(err) : resolve(rows || [])));
   });
 }
 
-function get(db, sql, params = []) {
+async function get(db, sql, params = []) {
+  if (db && db._openPromise) await db._openPromise;
   return new Promise((resolve, reject) => {
     db.get(sql, params, (err, row) => (err ? reject(err) : resolve(row || null)));
   });
@@ -68,4 +94,4 @@ function sources() {
   return handles;
 }
 
-module.exports = { open, all, get, scalar, text, placeholders, sources, sqlite3 };
+module.exports = { open, all, get, scalar, text, placeholders, sources, isMissingDbError, sqlite3 };

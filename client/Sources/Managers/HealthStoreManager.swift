@@ -69,6 +69,9 @@ enum HealthTypeCatalog {
         for identifier in categoryIdentifiers {
             if let type = HKObjectType.categoryType(forIdentifier: identifier) { types.insert(type) }
         }
+        if let biologicalSex = HKObjectType.characteristicType(forIdentifier: .biologicalSex) {
+            types.insert(biologicalSex)
+        }
         types.insert(HKObjectType.workoutType())
         return types
     }
@@ -77,11 +80,40 @@ enum HealthTypeCatalog {
 @MainActor
 class HealthStoreManager: ObservableObject {
     let healthStore: HKHealthStore
+    private var isCheckingAuthUpgrade = false
     
     @Published var isAuthorized: Bool = UserDefaults.standard.bool(forKey: "hasRequestedHealthAccess")
 
     init(healthStore: HKHealthStore = HKHealthStore()) {
         self.healthStore = healthStore
+    }
+
+    /// Checks whether newer app versions added HealthKit read types (such as iOS 16–18
+    /// wrist temperature, daylight, workout effort, or breathing disturbances) that have
+    /// not yet been presented on the authorization sheet, and requests them if needed.
+    func refreshAuthorizationIfNeeded() {
+        guard isAuthorized, !isCheckingAuthUpgrade, HKHealthStore.isHealthDataAvailable() else { return }
+        isCheckingAuthUpgrade = true
+        let readTypes = HealthTypeCatalog.readTypes
+
+        healthStore.getRequestStatusForAuthorization(toShare: [], read: readTypes) { [weak self] status, error in
+            Task { @MainActor in
+                guard let self else { return }
+                self.isCheckingAuthUpgrade = false
+                if let error {
+                    DataDonorLogger.shared.log(
+                        "HealthKit authorization status check failed: \(error.localizedDescription)",
+                        level: .debug)
+                    return
+                }
+                if status == .shouldRequest {
+                    DataDonorLogger.shared.log(
+                        "New HealthKit read types detected in catalog; requesting updated authorization.",
+                        level: .info)
+                    self.requestAuthorization()
+                }
+            }
+        }
     }
     
     func requestAuthorization(completion: @escaping (Bool, Error?) -> Void = { _, _ in }) {

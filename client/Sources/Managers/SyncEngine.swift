@@ -8,6 +8,22 @@ struct SyncError: LocalizedError {
 }
 
 class SyncEngine: NSObject, URLSessionDelegate, ObservableObject, URLSessionTaskDelegate, URLSessionDataDelegate {
+    /// Authoritative row counts returned by `POST /api/v1/health-sync/post`.
+    struct UploadServerCounts: Equatable, Sendable, Decodable {
+        let inserted: Int?
+        let duplicates: Int?
+        let deleted: Int?
+    }
+
+    internal static let uploadTempPrefix = "dd-upload-"
+
+    internal static func shouldPruneTempFile(name: String, created: Date, cutoff: Date) -> Bool {
+        guard name.hasPrefix(uploadTempPrefix),
+              name.hasSuffix(".json") || name.hasSuffix(".json.gz") else {
+            return false
+        }
+        return created < cutoff
+    }
     /// Selects how uploads are dispatched:
     /// - `immediate`: in-process `ephemeral` session. Must be used during background wakes
     ///   (`HKObserverQuery`, `BGAppRefreshTask`, `BGProcessingTask`) because iOS forces any
@@ -64,6 +80,8 @@ class SyncEngine: NSObject, URLSessionDelegate, ObservableObject, URLSessionTask
     private var responseBodies: [String: Data] = [:]
     /// Temp payload files owned by each `attemptId`, deleted only when that attempt finishes.
     private var payloadFiles: [String: URL] = [:]
+    /// Parsed 2xx server counts keyed by `attemptId` for active waiters.
+    private var completedCounts: [String: UploadServerCounts] = [:]
     /// Attempt IDs whose `onCancel` fired before continuation registration completed.
     private var cancelledAttempts: Set<String> = []
     private let stateLock = NSLock()
@@ -164,10 +182,11 @@ class SyncEngine: NSObject, URLSessionDelegate, ObservableObject, URLSessionTask
                 at: tempDir, includingPropertiesForKeys: [.creationDateKey]
             ) else { return }
 
-            for file in files where file.lastPathComponent.hasSuffix(".json") || file.lastPathComponent.hasSuffix(".json.gz") {
+            for file in files {
+                let name = file.lastPathComponent
                 if let attrs = try? FileManager.default.attributesOfItem(atPath: file.path),
                    let created = attrs[.creationDate] as? Date,
-                   created < cutoff {
+                   shouldPruneTempFile(name: name, created: created, cutoff: cutoff) {
                     try? FileManager.default.removeItem(at: file)
                 }
             }
@@ -317,6 +336,8 @@ class SyncEngine: NSObject, URLSessionDelegate, ObservableObject, URLSessionTask
                     "SyncEngine: Upload \(identity.batchToken.prefix(12))… completed with no waiter; " +
                     "recording server acknowledgement.", level: .warn)
                 orphanStore.recordSuccess(token: identity.batchToken)
+            } else if let body, let counts = try? JSONDecoder().decode(UploadServerCounts.self, from: body) {
+                withState { completedCounts[identity.attemptId] = counts }
             }
             continuation?.resume(returning: ())
         } else {
@@ -480,21 +501,21 @@ class SyncEngine: NSObject, URLSessionDelegate, ObservableObject, URLSessionTask
     /// responded 2xx on this attempt, or (for `.background` transport) because it
     /// acknowledged an earlier attempt of the same upload while the app was suspended or
     /// killed. The caller may then safely advance its anchor(s); anything else throws.
+    @discardableResult
     func sync(payload: Data, serverURL: URL, apiKey: String,
               token: String? = nil,
               transport: Transport = .background,
-              timeout: TimeInterval = 300) async throws {
+              timeout: TimeInterval = 300) async throws -> UploadServerCounts? {
         let uploadToken = token ?? UUID().uuidString
 
         if transport == .immediate {
-            try await uploadImmediate(
+            return try await uploadImmediate(
                 payload: payload,
                 serverURL: serverURL,
                 apiKey: apiKey,
                 token: uploadToken,
                 timeout: timeout
             )
-            return
         }
 
         // If an earlier background upload of this exact batch completed while the app was
@@ -503,13 +524,14 @@ class SyncEngine: NSObject, URLSessionDelegate, ObservableObject, URLSessionTask
             DataDonorLogger.shared.log(
                 "Upload \(uploadToken.prefix(12))… was already acknowledged by the server while detached; " +
                 "advancing anchor without resending.", level: .info)
-            return
+            return nil
         }
 
         do {
-            try await upload(payload: payload, serverURL: serverURL, apiKey: apiKey,
-                             token: uploadToken, timeout: timeout)
+            let counts = try await upload(payload: payload, serverURL: serverURL, apiKey: apiKey,
+                                          token: uploadToken, timeout: timeout)
             orphanStore.forget(token: uploadToken)
+            return counts
         } catch {
             // A background session keeps uploading across app death, so the server may have
             // stored this batch while we were waiting. Only a recorded 2xx counts — never
@@ -520,6 +542,7 @@ class SyncEngine: NSObject, URLSessionDelegate, ObservableObject, URLSessionTask
             DataDonorLogger.shared.log(
                 "Upload \(uploadToken.prefix(12))… was acknowledged by the server while detached; " +
                 "treating as delivered instead of resending.", level: .info)
+            return nil
         }
     }
 
@@ -532,7 +555,7 @@ class SyncEngine: NSObject, URLSessionDelegate, ObservableObject, URLSessionTask
         apiKey: String,
         token uploadToken: String,
         timeout: TimeInterval
-    ) async throws {
+    ) async throws -> UploadServerCounts? {
         try Task.checkCancellation()
 
         let (bodyData, isCompressed) = await Task.detached(priority: .utility) { () -> (Data, Bool) in
@@ -577,13 +600,14 @@ class SyncEngine: NSObject, URLSessionDelegate, ObservableObject, URLSessionTask
         DataDonorLogger.shared.log(
             "SyncEngine: Immediate upload \(uploadToken.prefix(12))… completed (Status: \(httpResponse.statusCode))",
             level: .info)
+        return try? JSONDecoder().decode(UploadServerCounts.self, from: responseData)
     }
 
     /// Performs one upload attempt. Background uploads must be file-backed, so the payload
     /// is compressed and staged in a temp file off the main thread, then removed once the
     /// background URLSession task completes.
     private func upload(payload: Data, serverURL: URL, apiKey: String, token uploadToken: String,
-                        timeout: TimeInterval) async throws {
+                        timeout: TimeInterval) async throws -> UploadServerCounts? {
         // Compress and write the staging file on a background thread so multi-MB batches
         // never block the main actor.
         let (fileURL, isCompressed) = try await Task.detached(priority: .utility) { () -> (URL, Bool) in
@@ -597,7 +621,7 @@ class SyncEngine: NSObject, URLSessionDelegate, ObservableObject, URLSessionTask
             let bodyData = compressed ?? payload
             // Include a unique suffix per attempt so a retry doesn't overwrite a file that
             // an earlier background task is still reading.
-            let fileName = "\(uploadToken)-\(UUID().uuidString)\(compressed == nil ? ".json" : ".json.gz")"
+            let fileName = "\(Self.uploadTempPrefix)\(uploadToken)-\(UUID().uuidString)\(compressed == nil ? ".json" : ".json.gz")"
             let url = tempDir.appendingPathComponent(fileName)
             try bodyData.write(to: url, options: .atomic)
             return (url, compressed != nil)
@@ -621,7 +645,10 @@ class SyncEngine: NSObject, URLSessionDelegate, ObservableObject, URLSessionTask
 
         let identity = UploadTaskIdentity(batchToken: uploadToken)
         defer {
-            withState { _ = cancelledAttempts.remove(identity.attemptId) }
+            withState {
+                _ = cancelledAttempts.remove(identity.attemptId)
+                _ = completedCounts.removeValue(forKey: identity.attemptId)
+            }
         }
 
         do {
@@ -654,6 +681,7 @@ class SyncEngine: NSObject, URLSessionDelegate, ObservableObject, URLSessionTask
                 // file stays intact until that specific attempt's `didCompleteWithError` fires.
                 cancelUploadAttempt(attemptId: identity.attemptId)
             }
+            return withState { completedCounts.removeValue(forKey: identity.attemptId) }
         } catch {
             // Only remove `fileURL` here if the URLSessionUploadTask was never registered
             // under `payloadFiles[identity.attemptId]`. Once started, `handleUploadCompletion`

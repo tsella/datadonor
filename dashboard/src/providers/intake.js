@@ -7,24 +7,30 @@
  *   target  — the plan issued that morning (`daily_targets`), plus the EOD's
  *             own measured totals once the day was finalised
  *
- * The dashboard reads both and never recomputes either: the reference scripts own
- * that math, and a second implementation here would disagree with the
- * daily reports within a week.
+ * The food database is optional (`config.js`): when absent on a fresh install,
+ * every intake provider cleanly returns empty maps rather than failing the
+ * entire dashboard.
  */
-const { all } = require('../db');
+const { all, isMissingDbError } = require('../db');
 
 /** Map of ISO day -> {kcal, p, c, f, meals}. */
 async function byDay(hc, from, to) {
-  const rows = await all(
-    hc,
-    `SELECT day, SUM(kcal) AS kcal, SUM(protein_g) AS p, SUM(carbs_g) AS c,
-            SUM(fat_g) AS f, COUNT(*) AS meals
-       FROM meal_log
-      WHERE day BETWEEN ? AND ?
-      GROUP BY day
-      ORDER BY day`,
-    [from, to],
-  );
+  let rows;
+  try {
+    rows = await all(
+      hc,
+      `SELECT day, SUM(kcal) AS kcal, SUM(protein_g) AS p, SUM(carbs_g) AS c,
+              SUM(fat_g) AS f, COUNT(*) AS meals
+         FROM meal_log
+        WHERE day BETWEEN ? AND ?
+        GROUP BY day
+        ORDER BY day`,
+      [from, to],
+    );
+  } catch (err) {
+    if (isMissingDbError(err)) return new Map();
+    throw err;
+  }
   const map = new Map();
   for (const r of rows) {
     map.set(r.day, {
@@ -38,11 +44,15 @@ async function byDay(hc, from, to) {
   return map;
 }
 
-/** Map of ISO day -> the plan issued for that day. `SELECT *` because the
- *  scripts add columns over time (e.g. `out_lag_minutes`), and a hardcoded
- *  column list would break the dashboard every time they do. */
+/** Map of ISO day -> the plan issued for that day. */
 async function targetsByDay(hc, from, to) {
-  const rows = await all(hc, 'SELECT * FROM daily_targets WHERE day BETWEEN ? AND ? ORDER BY day', [from, to]);
+  let rows;
+  try {
+    rows = await all(hc, 'SELECT * FROM daily_targets WHERE day BETWEEN ? AND ? ORDER BY day', [from, to]);
+  } catch (err) {
+    if (isMissingDbError(err)) return new Map();
+    throw err;
+  }
   const map = new Map();
   for (const r of rows) {
     map.set(r.day, {
@@ -55,7 +65,6 @@ async function targetsByDay(hc, from, to) {
       reco: r.reco_label || null,
       tdee: r.tdee === null ? null : Math.round(r.tdee),
       weight_avg7: r.weight_avg7 === null ? null : Number(r.weight_avg7),
-      /* What the EOD recorded about the closed day. */
       eod_in: r.actual_in_kcal === null || r.actual_in_kcal === undefined ? null : Math.round(r.actual_in_kcal),
       eod_out: r.actual_out_kcal === null || r.actual_out_kcal === undefined ? null : Math.round(r.actual_out_kcal),
       finalized: Number(r.finalized || 0) === 1,
@@ -66,11 +75,17 @@ async function targetsByDay(hc, from, to) {
 
 /** Recovery label per day, from the evening check that writes tomorrow's plan. */
 async function recsByDay(hc, from, to) {
-  const rows = await all(
-    hc,
-    'SELECT for_day, label, source_day, detail FROM recovery_recs WHERE for_day BETWEEN ? AND ? ORDER BY for_day',
-    [from, to],
-  );
+  let rows;
+  try {
+    rows = await all(
+      hc,
+      'SELECT for_day, label, source_day, detail FROM recovery_recs WHERE for_day BETWEEN ? AND ? ORDER BY for_day',
+      [from, to],
+    );
+  } catch (err) {
+    if (isMissingDbError(err)) return new Map();
+    throw err;
+  }
   const map = new Map();
   for (const r of rows) {
     map.set(r.for_day, { label: r.label, source_day: r.source_day, detail: r.detail });
@@ -80,10 +95,16 @@ async function recsByDay(hc, from, to) {
 
 /** First and last day the food log covers. */
 async function coverage(hc) {
-  const rows = await all(
-    hc,
-    `SELECT MIN(day) AS first, MAX(day) AS last, COUNT(*) AS rows FROM meal_log`,
-  );
+  let rows;
+  try {
+    rows = await all(
+      hc,
+      `SELECT MIN(day) AS first, MAX(day) AS last, COUNT(*) AS rows FROM meal_log`,
+    );
+  } catch (err) {
+    if (isMissingDbError(err)) return { first: null, last: null, rows: 0 };
+    throw err;
+  }
   const r = rows[0] || {};
   return { first: r.first || null, last: r.last || null, rows: Number(r.rows) || 0 };
 }

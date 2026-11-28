@@ -293,7 +293,7 @@ Issues are prioritized by impact and tracked to resolution with regression tests
 4. **Idempotent stats & archive reconstruction:** `daily_sync_stats` increments only on `ON CONFLICT(uuid) DO NOTHING RETURNING` and decrements only on `DELETE ... RETURNING`. Because `health_metrics.uuid` is globally `UNIQUE`, `GET /api/v1/health-sync/stats?scope=all` aggregates across all devices with zero double-counting and returns exact `total_records` in the same query pass.
 5. **Graceful shutdown:** `shuttingDown` prevents re-entry; unpublishes Bonjour, closes Fastify, drains `dbQueue`, then closes SQLite.
 
-*Audit result: No reachable invalid state transitions found in SM-8; `server/test/` (23/23 passing) covers auth, gzip bomb limits, idempotency, deletion stats, and `scope=all` archive reconstruction.*
+*Audit result: No reachable invalid state transitions remain in SM-8; `server/test/` (30/30 passing) covers pre-gunzip auth, gzip bomb limits, prototype-safe stats, idempotency, batched deletion stats, transactional rebuilds, and `scope=all` archive reconstruction.*
 
 ---
 
@@ -341,7 +341,7 @@ Issues are prioritized by impact and tracked to resolution with regression tests
 - Published summaries: `heartRate`, `sleep`, `readiness`, `energy`, `cardioFitness`, `overnightVitals`, `gait`
 - `isLoading: Bool` (`@Published`, `@MainActor`)
 - `fetchTask: Task<Void, Never>?`, `fetchGuard: FetchGenerationGuard`
-- Disk cache: `Library/Caches/vitals_snapshot_cache.json` (`NSFileProtectionComplete`, serialized on `VitalsSnapshotCache.writeQueue`, `currentSchemaVersion = 10`, `maxAge = 48h`)
+- Disk cache: `Library/Caches/vitals_snapshot_cache.json` (`NSFileProtectionComplete`, serialized on `VitalsSnapshotCache.writeQueue`, `currentSchemaVersion = 11`, `maxAge = 48h`)
 
 ### States
 - `Empty`: all summaries `nil`, `isLoading == false`
@@ -361,7 +361,7 @@ Issues are prioritized by impact and tracked to resolution with regression tests
 
 | From | Event | Guard | To | Side Effects |
 |---|---|---|---|---|
-| `Init` | `cache.load()` succeeds | `schema == 10 && -300 <= age <= 48h` | `SeededFromCache` | Populates all 7 summaries synchronously before frame 1 |
+| `Init` | `cache.load()` succeeds | `schema == 11 && -300 <= age <= 48h` | `SeededFromCache` | Populates all 7 summaries synchronously before frame 1 |
 | `Empty` / `ColdLoading(g)` | `refresh()` | `isAuthorized && isHealthDataAvailable` | `ColdLoading(g+1)` | Cancels prior `fetchTask`; sets `isLoading = true`; runs 19 parallel HealthKit queries + off-MainActor build |
 | `SeededFromCache` / `Fresh` | `refresh()` | `isAuthorized && isHealthDataAvailable` | `RefreshingInBackground(g+1)` | Cancels prior `fetchTask`; keeps `isLoading == false` |
 | `ColdLoading(g)` / `Refreshing(g)` | Fetch succeeds | `!Task.isCancelled && fetchGuard.isCurrent(g)` | `Fresh` | Enqueues `cache.saveAsync`; animates changed summaries; clears `isLoading` |
@@ -425,7 +425,7 @@ Issues are prioritized by impact and tracked to resolution with regression tests
 
 ## Prioritized Issues & Resolution Tracker
 
-All **12 confirmed issues** are fixed and verified by `DataDonorTests` (`client/Tests/StateMachineRegressionTests.swift`, **39/39 passing**) and `server/test/` (**23/23 passing**).
+All confirmed issues are fixed and verified by `DataDonorTests` (`client/Tests/StateMachineRegressionTests.swift`, **51/51 passing**), `server/test/` (**30/30 passing**), and `dashboard/test/` (**20/20 passing**).
 
 | Issue | Priority | State Machine(s) | Fix Summary | Status | Regression Test(s) |
 |---|---|---|---|---|---|
@@ -445,10 +445,13 @@ All **12 confirmed issues** are fixed and verified by `DataDonorTests` (`client/
 ### Running Verification
 
 ```bash
-# iOS regression tests (XCTest — 39 tests)
+# iOS regression tests (XCTest — 51 tests)
 xcodebuild test -project client/DataDonor.xcodeproj -scheme DataDonor \
-  -destination 'platform=iOS Simulator,name=iPhone 18 Pro' CODE_SIGNING_ALLOWED=NO
+  -destination 'platform=iOS Simulator,name=iPhone 17 Pro' CODE_SIGNING_ALLOWED=NO
 
-# Server tests (23 tests)
+# Server tests (30 tests)
 cd server && npm test
+
+# Dashboard tests (20 tests)
+cd dashboard && npm test
 ```

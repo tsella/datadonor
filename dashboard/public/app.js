@@ -10,8 +10,6 @@
 (function () {
   const $ = (id) => document.getElementById(id);
 
-  /* Panels are declared as metric keys — the same registry the API serves, so
-     a new metric becomes plottable without touching this file. */
   const PANELS = [
     {
       id: 'c-energy', unit: 'kcal', type: 'stacked',
@@ -28,9 +26,6 @@
     },
     {
       id: 'c-macros', unit: 'g', type: 'stacked',
-      /* Actuals stacked (carbs, protein, fat) with the day's own target for each
-         drawn as a dashed line. The targets move day to day — carbs especially —
-         so they are real series, not a single averaged threshold line. */
       series: [
         { key: 'intake.c', kind: 'bar', color: '#a9cdf5' },
         { key: 'intake.p', kind: 'bar', color: '#8fd3c7' },
@@ -64,6 +59,19 @@
   ];
 
   const state = { from: null, to: null, grain: 'day', custom: [], meta: null };
+  let refreshGeneration = 0;
+  let refreshAbort = null;
+  let customGeneration = 0;
+  let customAbort = null;
+  let resizeFrame = null;
+
+  function makeController() {
+    return typeof AbortController === 'function' ? new AbortController() : null;
+  }
+
+  function isAbortError(err) {
+    return Boolean(err && (err.name === 'AbortError' || err.code === 20));
+  }
 
   function readUrl() {
     const p = new URLSearchParams(window.location.search);
@@ -91,8 +99,10 @@
     return qs ? `${pathname}?${qs}` : pathname;
   }
 
-  async function json(url) {
-    const res = await fetch(url, { headers: { Accept: 'application/json' } });
+  async function json(url, signal) {
+    const opts = { headers: { Accept: 'application/json' } };
+    if (signal) opts.signal = signal;
+    const res = await fetch(url, opts);
     const body = await res.json().catch(() => ({}));
     if (!res.ok || body.ok === false) throw new Error(body.error || `HTTP ${res.status}`);
     return body;
@@ -154,7 +164,7 @@
   }
 
   /* ── charts ────────────────────────────────────────────────────────── */
-  async function renderPanel(def) {
+  async function renderPanel(def, generation = refreshGeneration, signal = null) {
     const canvas = $(def.id);
     if (!canvas) return;
     const keys = def.series.map((s) => s.key).concat((def.refs || []).map((r) => r.key));
@@ -166,16 +176,23 @@
     });
     let data;
     try {
-      data = await json(url);
+      data = await json(url, signal);
     } catch (err) {
+      if (isAbortError(err) || generation !== refreshGeneration) return;
       canvas._chart = null;
+      canvas._spec = null;
       const ctx = canvas.getContext('2d');
       ctx.clearRect(0, 0, canvas.width, canvas.height);
       return;
     }
-    const byKey = new Map(data.series.map((s) => [s.key, s]));
-    const labels = (byKey.get(def.series[0].key) || { points: [] }).points.map((p) => p.key);
-    const provisional = (byKey.get(def.series[0].key) || { points: [] }).points.map((p) => Boolean(p.provisional));
+    if (generation !== refreshGeneration) return;
+
+    const byKey = new Map((data.series || []).map((s) => [s.key, s]));
+    const basePoints = (byKey.get(def.series[0].key) || { points: [] }).points;
+    const labels = basePoints.map((p) => p.key);
+    const fromDates = basePoints.map((p) => p.from || p.key);
+    const toDates = basePoints.map((p) => p.to || p.key);
+    const provisional = basePoints.map((p) => Boolean(p.provisional));
     const series = def.series.map((s) => {
       const src = byKey.get(s.key);
       return {
@@ -195,8 +212,7 @@
     }).filter(Boolean);
     const unitEl = document.getElementById(def.id.replace('c-', 'u-'));
     if (unitEl) unitEl.textContent = def.unit;
-    /* Legend from the drawn series: solid swatch = measured, dashed = target.
-       Without it the three target lines are only distinguishable by hovering. */
+
     const card = canvas.closest('.card');
     if (card) {
       let legend = card.querySelector('.legend');
@@ -217,22 +233,34 @@
         legend.appendChild(span);
       }
     }
-    Charts.render(canvas, { type: def.type, labels, series, thresholds, provisional });
+    Charts.render(canvas, { type: def.type, labels, fromDates, toDates, series, thresholds, provisional });
   }
 
-  async function renderCustom() {
+  function drawEmptyCustomPrompt(canvas) {
+    canvas._chart = null;
+    canvas._spec = null;
+    const ctx = canvas.getContext('2d');
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    ctx.fillStyle = Charts.PASTEL.dim;
+    ctx.font = '13px Inter, system-ui, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText('pick one or more metrics below', (canvas.clientWidth || 600) / 2, 60);
+  }
+
+  async function renderCustom(parentSignal = null) {
     const canvas = $('c-custom');
     if (!canvas) return;
+    if (customAbort) customAbort.abort();
+    customGeneration += 1;
+    const myGen = customGeneration;
+
     if (!state.custom.length) {
-      canvas._chart = null;
-      const ctx = canvas.getContext('2d');
-      ctx.clearRect(0, 0, canvas.width, canvas.height);
-      ctx.fillStyle = Charts.PASTEL.dim;
-      ctx.font = '13px Inter, system-ui, sans-serif';
-      ctx.textAlign = 'center';
-      ctx.fillText('pick one or more metrics below', canvas.clientWidth / 2, 60);
+      drawEmptyCustomPrompt(canvas);
       return;
     }
+
+    customAbort = makeController();
+    const signal = parentSignal || (customAbort ? customAbort.signal : null);
     const url = apiUrl('/api/series', {
       metric: state.custom.join(','),
       from: state.from,
@@ -240,13 +268,16 @@
       grain: state.grain,
     });
     try {
-      const data = await json(url);
-      const labels = data.series[0] ? data.series[0].points.map((p) => p.key) : [];
-      const provisional = data.series[0] ? data.series[0].points.map((p) => Boolean(p.provisional)) : [];
+      const data = await json(url, signal);
+      if (myGen !== customGeneration) return;
+      const firstSeries = data.series && data.series[0] ? data.series[0].points : [];
+      const labels = firstSeries.map((p) => p.key);
+      const fromDates = firstSeries.map((p) => p.from || p.key);
+      const toDates = firstSeries.map((p) => p.to || p.key);
+      const provisional = firstSeries.map((p) => Boolean(p.provisional));
       const colors = ['#60a5fa', '#8fd3c7', '#f6d488', '#b48ad6', '#f4a3a3', '#7fc4a8', '#c7b9f5'];
-      /* Metrics of different units get different axes rather than one scale. */
-      const units = [...new Set(data.series.map((s) => s.unit))];
-      const series = data.series.map((s, i) => ({
+      const units = [...new Set((data.series || []).map((s) => s.unit))];
+      const series = (data.series || []).map((s, i) => ({
         name: s.label,
         unit: s.unit,
         kind: i === 0 || s.agg === 'sum' ? 'bar' : 'line',
@@ -254,9 +285,11 @@
         color: colors[i % colors.length],
         values: s.points.map((p) => p.value),
       }));
-      Charts.render(canvas, { type: 'bar', labels, series, provisional });
+      Charts.render(canvas, { type: 'bar', labels, fromDates, toDates, series, provisional });
     } catch (err) {
+      if (isAbortError(err) || myGen !== customGeneration) return;
       canvas._chart = null;
+      canvas._spec = null;
     }
   }
 
@@ -300,12 +333,34 @@
     }
   }
 
+  function redrawAllLocal() {
+    for (const def of PANELS) {
+      const canvas = $(def.id);
+      if (canvas && Charts.redraw) Charts.redraw(canvas);
+    }
+    const customCanvas = $('c-custom');
+    if (customCanvas) {
+      if (state.custom.length && Charts.redraw) Charts.redraw(customCanvas);
+      else if (!state.custom.length) drawEmptyCustomPrompt(customCanvas);
+    }
+  }
+
   async function refresh({ refetchMeta = false } = {}) {
+    if (refreshAbort) refreshAbort.abort();
+    refreshGeneration += 1;
+    const generation = refreshGeneration;
+    refreshAbort = makeController();
+    const signal = refreshAbort ? refreshAbort.signal : null;
+
     const status = $('status');
     status.textContent = 'loading…';
     const t0 = performance.now();
     try {
-      if (refetchMeta || !state.meta) state.meta = await json('/api/meta');
+      if (refetchMeta || !state.meta) {
+        const fetchedMeta = await json('/api/meta', signal);
+        if (generation !== refreshGeneration) return;
+        state.meta = fetchedMeta;
+      }
       if (!state.from || !state.to) {
         const cov = state.meta.coverage.food;
         state.to = state.meta.today;
@@ -320,10 +375,12 @@
       $('tz-label').textContent = `${state.meta.timezone} · UTC${state.meta.offset_hours >= 0 ? '+' : ''}${state.meta.offset_hours}`;
 
       const [summary] = await Promise.all([
-        json(apiUrl('/api/summary', { from: state.from, to: state.to })),
-        ...PANELS.map(renderPanel),
-        renderCustom(),
+        json(apiUrl('/api/summary', { from: state.from, to: state.to }), signal),
+        ...PANELS.map((def) => renderPanel(def, generation, signal)),
+        renderCustom(signal),
       ]);
+      if (generation !== refreshGeneration) return;
+
       renderSummary(summary);
       renderPicker();
 
@@ -343,6 +400,7 @@
 
       status.textContent = `range ${state.from} → ${state.to} · grain ${state.grain} · ${Math.round(performance.now() - t0)} ms`;
     } catch (err) {
+      if (isAbortError(err) || generation !== refreshGeneration) return;
       setBanner([`⚠️ ${err.message}`]);
       status.textContent = `error: ${err.message}`;
     }
@@ -382,9 +440,22 @@
       refresh();
     });
     window.addEventListener('resize', () => {
-      PANELS.forEach(renderPanel);
-      renderCustom();
+      if (typeof requestAnimationFrame === 'function') {
+        if (resizeFrame !== null) return;
+        resizeFrame = requestAnimationFrame(() => {
+          resizeFrame = null;
+          redrawAllLocal();
+        });
+      } else {
+        redrawAllLocal();
+      }
     });
+    if (window.matchMedia) {
+      const darkMedia = window.matchMedia('(prefers-color-scheme: dark)');
+      if (darkMedia && typeof darkMedia.addEventListener === 'function') {
+        darkMedia.addEventListener('change', redrawAllLocal);
+      }
+    }
     document.querySelectorAll('canvas').forEach(Charts.attach);
   }
 

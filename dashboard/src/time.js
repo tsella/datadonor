@@ -1,17 +1,34 @@
 'use strict';
 /**
  * Travel-aware local time — a direct port of the rules in `meal_macros.py`, so
- * the dashboard buckets days EXACTLY like the reference scripts. If these two ever
- * disagree, every number here contradicts the daily reports.
- *
- * The rule that matters: the active timezone is the most recent leg already
- * LANDED, keyed on the arrival INSTANT rather than the landing date. A return
- * landing 20:20 local would otherwise flip Tom home at 00:00 on the landing
- * date — ~20 h early, while he is still sitting in the origin country.
+ * the dashboard buckets days EXACTLY like the reference scripts.
  */
 const cfg = require('./config');
 
 const TZ_DESIGNATOR = /(?:Z|[+-]\d{2}:?\d{2})$/i;
+const ISO_DAY = /^(\d{4})-(\d{2})-(\d{2})$/;
+
+/**
+ * Strict Gregorian calendar day validation (`YYYY-MM-DD`, years 1900..2200).
+ * Rejects impossible dates (`2026-02-31`, `2026-99-99`) that V8 Date either
+ * silently rolls forward or turns into NaN, and bounds years well below 9999
+ * so `toISOString().slice(0, 10)` never produces `+010000-01`.
+ */
+function isValidIsoDay(value) {
+  if (typeof value !== 'string') return false;
+  const match = ISO_DAY.exec(value);
+  if (!match) return false;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  if (year < 1900 || year > 2200) return false;
+  const d = new Date(Date.UTC(year, month - 1, day));
+  return (
+    d.getUTCFullYear() === year &&
+    d.getUTCMonth() === month - 1 &&
+    d.getUTCDate() === day
+  );
+}
 
 /**
  * Parse a stored HealthKit timestamp into epoch milliseconds (NaN if invalid).
@@ -93,7 +110,7 @@ function arrivalInstantUtc(row) {
   return zonedWallToUtc(row.arrival_local, tz || row.timezone_home || cfg.defaultTz);
 }
 
-/** The timezone Tom is actually in, given the travel rows. */
+/** The timezone active at `now`, given the travel rows. */
 function activeTimezone(rows, now = new Date()) {
   const landed = [];
   for (const row of rows || []) {
@@ -108,27 +125,40 @@ function activeTimezone(rows, now = new Date()) {
   return landed[landed.length - 1][1];
 }
 
-/** Whole-hour offset of a timezone at an instant. */
+/**
+ * Offset of a timezone at an instant in hours (preserving half/quarter-hour
+ * zones such as +5.5 for Asia/Kolkata and +5.75 for Asia/Kathmandu; defaults to
+ * 0 UTC rather than -4 EDT if `tzName` is invalid).
+ */
 function offsetHoursFor(tzName, at = new Date()) {
   const mins = tzOffsetMinutes(tzName, at);
-  if (mins === null) return -4;
-  return Math.round(mins / 60);
+  if (mins === null) return 0;
+  return Math.round((mins / 60) * 100) / 100;
 }
 
 /**
- * SQLite modifier that shifts a stored UTC timestamp into the local day, e.g.
- * `'+3 hours'`. Every day-bucketed query must use it: timestamps are stored as
- * `2026-10-11T14:08:24Z`, so a bare `date(start_date)` buckets by UTC and
- * silently moves a whole evening into the wrong day.
+ * SQLite modifier that shifts a stored UTC timestamp into the local day using
+ * exact minutes (e.g. `'+330 minutes'`), preserving half-hour and 45-minute IANA
+ * zones while remaining compatible with integer-hour callers (`off = 0, 2, -4`).
  */
 function shiftMod(off) {
-  const sign = off >= 0 ? '+' : '-';
-  return `'${sign}${Math.abs(Math.round(off))} hours'`;
+  const totalMinutes = Math.round(Number(off || 0) * 60);
+  const sign = totalMinutes >= 0 ? '+' : '-';
+  return `'${sign}${Math.abs(totalMinutes)} minutes'`;
 }
 
-/** Tom's current calendar date at the given offset. */
+/**
+ * Coarse sargable `start_date` bounds (`[lo, hi]`) padded by ±2 days around
+ * `[from, to]`. Allows SQLite to seek `idx_metrics_type_date (data_type, start_date)`
+ * directly instead of scanning years of history before evaluating `date(start_date, mod)`.
+ */
+function sargableUtcBounds(from, to) {
+  return [addDays(from, -2), `${addDays(to, 2)}~`];
+}
+
+/** Current calendar date at the given hour offset. */
 function todayLocal(off, at = new Date()) {
-  return new Date(at.getTime() + off * 3600000).toISOString().slice(0, 10);
+  return new Date(at.getTime() + Number(off || 0) * 3600000).toISOString().slice(0, 10);
 }
 
 function addDays(iso, n) {
@@ -137,14 +167,19 @@ function addDays(iso, n) {
   return d.toISOString().slice(0, 10);
 }
 
-function daysBetween(from, to) {
-  const out = [];
-  for (let d = from; d <= to; d = addDays(d, 1)) out.push(d);
-  return out;
+function rangeDays(from, to) {
+  if (!isValidIsoDay(from) || !isValidIsoDay(to)) return NaN;
+  return Math.round((Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / 86400000) + 1;
 }
 
-function rangeDays(from, to) {
-  return Math.round((Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / 86400000) + 1;
+function daysBetween(from, to) {
+  const count = rangeDays(from, to);
+  if (!Number.isFinite(count) || count <= 0) return [];
+  const out = new Array(count);
+  for (let i = 0; i < count; i += 1) {
+    out[i] = addDays(from, i);
+  }
+  return out;
 }
 
 /** ISO-8601 week key, e.g. `2026-W41`. */
@@ -159,9 +194,8 @@ function isoWeek(iso) {
   return `${d.getUTCFullYear()}-W${String(week).padStart(2, '0')}`;
 }
 
-const ISO_DAY = /^\d{4}-\d{2}-\d{2}$/;
-
 module.exports = {
+  isValidIsoDay,
   parseTimestampMs,
   partsToUtcMs,
   tzOffsetMinutes,
@@ -170,6 +204,7 @@ module.exports = {
   activeTimezone,
   offsetHoursFor,
   shiftMod,
+  sargableUtcBounds,
   todayLocal,
   addDays,
   daysBetween,

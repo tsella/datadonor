@@ -125,7 +125,7 @@ function list() {
 }
 
 function get(key) {
-  return METRICS[key] || null;
+  return typeof key === 'string' && Object.hasOwn(METRICS, key) ? METRICS[key] : null;
 }
 
 module.exports = { METRICS, list, get, num, energy, intake, body, recovery };

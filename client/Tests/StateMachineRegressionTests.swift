@@ -1,4 +1,5 @@
 import XCTest
+import SwiftUI
 import HealthKit
 @testable import DataDonor
 
@@ -1830,5 +1831,568 @@ final class StateMachineRegressionTests: XCTestCase {
         )
         let card = ReadinessCardView(summary: zeroSummary, isAuthorized: true, isLoading: false)
         XCTAssertEqual(card.summary?.score, 0)
+    }
+
+    // MARK: - Full Codebase Audit Remediations (Security, Clinical Logic & Performance)
+
+    func testAudit_ServerResolverRejectsCleartextHttpAndPersistsStableKeychainDeviceId() {
+        XCTAssertNil(ServerResolver.parseOverride("http://192.168.1.5:8443"), "Cleartext http:// must be rejected")
+        XCTAssertNil(ServerResolver.parseOverride("http://mac.lan:8443"))
+        XCTAssertTrue(ServerResolver.overrideIsInvalid("http://192.168.1.5:8443"))
+        XCTAssertEqual(
+            ServerResolver.parseOverride("https://192.168.1.5:8443")?.absoluteString,
+            "https://192.168.1.5:8443"
+        )
+
+        // Simulate Keychain storage across app delete + reinstall (where identifierForVendor changes).
+        var simulatedKeychain: Data?
+        let firstInstallId = ServerResolver.loadOrCreateDeviceId(
+            copyMatching: { _, out in
+                guard let simulatedKeychain else { return errSecItemNotFound }
+                out?.pointee = simulatedKeychain as CFTypeRef
+                return errSecSuccess
+            },
+            addItem: { query in
+                let dict = query as NSDictionary
+                simulatedKeychain = dict[kSecValueData] as? Data
+                return errSecSuccess
+            },
+            fallbackGenerator: { "VENDOR-UUID-INSTALL-1" }
+        )
+        XCTAssertEqual(firstInstallId, "VENDOR-UUID-INSTALL-1")
+
+        // Reinstall generates a brand-new vendor UUID, but Keychain returns the original stable ID!
+        let reinstalledId = ServerResolver.loadOrCreateDeviceId(
+            copyMatching: { _, out in
+                guard let simulatedKeychain else { return errSecItemNotFound }
+                out?.pointee = simulatedKeychain as CFTypeRef
+                return errSecSuccess
+            },
+            addItem: { _ in
+                XCTFail("Must not overwrite existing Keychain deviceId")
+                return errSecDuplicateItem
+            },
+            fallbackGenerator: { "VENDOR-UUID-INSTALL-2" }
+        )
+        XCTAssertEqual(reinstalledId, "VENDOR-UUID-INSTALL-1")
+    }
+
+    func testAudit_PageLimitCheckAccountsForCombinedSamplesAndDeletions() {
+        XCTAssertFalse(HealthQueryManager.didHitPageLimit(sampleCount: 2999, deletedCount: 2000, limit: 5000))
+        XCTAssertTrue(
+            HealthQueryManager.didHitPageLimit(sampleCount: 3000, deletedCount: 2000, limit: 5000),
+            "HKAnchoredObjectQuery caps samples + deletedObjects at limit"
+        )
+        XCTAssertTrue(HealthQueryManager.didHitPageLimit(sampleCount: 5000, deletedCount: 0, limit: 5000))
+        XCTAssertTrue(HealthQueryManager.didHitPageLimit(sampleCount: 0, deletedCount: 5000, limit: 5000))
+    }
+
+    func testAudit_OvernightVitalsRetainsZeroBreathingDisturbancesAndGroupsPreMidnightSleep() {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(secondsFromGMT: 0)!
+        let now = calendar.date(from: DateComponents(year: 2026, month: 11, day: 28, hour: 9, minute: 0))!
+        let todayStart = calendar.startOfDay(for: now)
+        let yesterdayLate = todayStart.addingTimeInterval(-90 * 60) // 22:30 pre-midnight
+        let todayEarly = todayStart.addingTimeInterval(4 * 3600)    // 04:00 post-midnight
+
+        let summary = OvernightVitals7dSummary.build(
+            wristTemp14d: [
+                TimedQuantitySample(date: yesterdayLate, value: 36.4),
+                TimedQuantitySample(date: todayEarly, value: 36.6)
+            ],
+            respiratoryRate14d: [],
+            bloodOxygen14d: [],
+            breathingDisturbances14d: [
+                TimedQuantitySample(date: todayStart.addingTimeInterval(-3 * 86_400 + 4 * 3600), value: 0.0),
+                TimedQuantitySample(date: todayStart.addingTimeInterval(-2 * 86_400 + 4 * 3600), value: 0.0),
+                TimedQuantitySample(date: todayStart.addingTimeInterval(-1 * 86_400 + 4 * 3600), value: 0.0),
+                TimedQuantitySample(date: todayEarly, value: 0.0)
+            ],
+            now: now,
+            calendar: calendar
+        )
+
+        // Pre-midnight (22:30) and post-midnight (04:00) samples on the same night merge into 1 wake day.
+        XCTAssertEqual(summary.wristTemp.points.count, 1)
+        XCTAssertEqual(summary.wristTemp.points[0].date, todayStart)
+
+        // Calm nights with 0.0 breathing disturbances/hr are preserved, not dropped!
+        XCTAssertFalse(summary.breathingDisturbances.isEmpty)
+        XCTAssertEqual(summary.breathingDisturbances.points.count, 4)
+        XCTAssertEqual(summary.breathingDisturbances.latest?.value ?? -1, 0.0, accuracy: 0.001)
+    }
+
+    func testAudit_WristTempDeltaMatchesBetweenReadinessAndOvernightVitals() {
+        let now = Date(timeIntervalSince1970: 1_760_536_800)
+        // Multiple intra-night samples on one night + single samples on prior nights previously
+        // diverged between raw-sample mean (Readiness) and daily-averaged mean (OvernightVitals).
+        let samples: [TimedQuantitySample] = [
+            TimedQuantitySample(date: now.addingTimeInterval(-5 * 86_400), value: 36.10),
+            TimedQuantitySample(date: now.addingTimeInterval(-4 * 86_400), value: 36.10),
+            // Night -3 had 4 readings at 36.90 (which raw-mean over-weighted 4x vs daily average):
+            TimedQuantitySample(date: now.addingTimeInterval(-3 * 86_400), value: 36.90),
+            TimedQuantitySample(date: now.addingTimeInterval(-3 * 86_400 + 600), value: 36.90),
+            TimedQuantitySample(date: now.addingTimeInterval(-3 * 86_400 + 1200), value: 36.90),
+            TimedQuantitySample(date: now.addingTimeInterval(-3 * 86_400 + 1800), value: 36.90),
+            TimedQuantitySample(date: now.addingTimeInterval(-2 * 86_400), value: 36.10),
+            TimedQuantitySample(date: now.addingTimeInterval(-3 * 3600), value: 36.75),
+        ]
+
+        let snapshot = HealthVitalsSnapshot.build(
+            heartRate24h: [],
+            rhr14d: [],
+            hrv14d: [],
+            sleep36h: [],
+            wristTemp14d: samples,
+            windowEnd: now
+        )
+
+        let overnightDelta = snapshot.overnightVitals.wristTemp.latest?.value
+        let readinessTempFactor = snapshot.readiness.factors.first(where: { $0.id == "temp" })
+        XCTAssertNotNil(overnightDelta)
+        XCTAssertNotNil(readinessTempFactor)
+        XCTAssertEqual(
+            OvernightVitalKind.wristTemp.formatValue(overnightDelta!),
+            readinessTempFactor!.valueText
+        )
+    }
+
+    func testAudit_HeartRate24hDeduplicatesOverlappingMultiWriterWorkoutsAndPrefersWatch() {
+        let now = Date(timeIntervalSince1970: 1_760_600_000)
+        let runStart = now.addingTimeInterval(-4 * 3600)
+        let runEnd = runStart.addingTimeInterval(45 * 60)
+
+        let workouts = [
+            // Apple Watch first-party workout
+            HeartRateWorkoutWindow(
+                start: runStart,
+                end: runEnd,
+                activityName: "Run",
+                symbolName: "figure.run",
+                durationMinutes: 45,
+                activeKilocalories: 460,
+                isWatchSource: true
+            ),
+            // Strava synced copy with +3s/-2s jitter and slightly higher estimated kcal
+            HeartRateWorkoutWindow(
+                start: runStart.addingTimeInterval(3),
+                end: runEnd.addingTimeInterval(-2),
+                activityName: "Run",
+                symbolName: "figure.run",
+                durationMinutes: 45,
+                activeKilocalories: 510,
+                isWatchSource: false
+            ),
+            // Third-party companion app labeling same interval as generic "Workout"
+            HeartRateWorkoutWindow(
+                start: runStart.addingTimeInterval(5),
+                end: runEnd.addingTimeInterval(4),
+                activityName: "Workout",
+                symbolName: "figure.mixed.cardio",
+                durationMinutes: 45,
+                activeKilocalories: nil,
+                isWatchSource: false
+            )
+        ]
+
+        let summary = HeartRate24hSummary.build(
+            samples: [HeartRateSamplePoint(date: runStart.addingTimeInterval(600), bpm: 155)],
+            workouts: workouts,
+            restingHeartRateBPM: 52,
+            hrvSamples24h: [60],
+            fallbackHRV: nil,
+            windowEnd: now
+        )
+
+        XCTAssertEqual(summary.workouts.count, 1, "Overlapping multi-writer workouts must collapse to 1 session")
+        XCTAssertTrue(summary.workouts[0].isWatchSource)
+        XCTAssertEqual(summary.workouts[0].activeKilocalories, 460)
+        XCTAssertEqual(summary.totalActivitySeconds, 45 * 60, accuracy: 1.0)
+    }
+
+    @MainActor
+    func testAudit_ObserverDiastolicTempPruningServerCountsAndFastISO8601() {
+        // 1. Diastolic BP is registered alongside Systolic BP for immediate background delivery.
+        XCTAssertTrue(BackgroundSyncManager.observedQuantityIdentifiers.contains(.bloodPressureSystolic))
+        XCTAssertTrue(BackgroundSyncManager.observedQuantityIdentifiers.contains(.bloodPressureDiastolic))
+
+        // 2. Temp file pruning only touches DataDonor's own `dd-upload-` files older than cutoff.
+        let now = Date()
+        let cutoff = now.addingTimeInterval(-24 * 3600)
+        let oldDate = now.addingTimeInterval(-48 * 3600)
+        XCTAssertTrue(SyncEngine.shouldPruneTempFile(name: "dd-upload-abc.json.gz", created: oldDate, cutoff: cutoff))
+        XCTAssertFalse(SyncEngine.shouldPruneTempFile(name: "dd-upload-abc.json.gz", created: now, cutoff: cutoff))
+        XCTAssertFalse(SyncEngine.shouldPruneTempFile(name: "unrelated-sdk-cache.json", created: oldDate, cutoff: cutoff))
+
+        // 3. Server-reported inserted/deleted counts prevent retry inflation and reflect deletions.
+        let defaults = makeIsolatedDefaults()
+        let manager = HealthQueryManager(defaults: defaults)
+        manager.applyUploadedBatchCounts(
+            sentRecords: 100,
+            sentDeletions: 0,
+            serverCounts: SyncEngine.UploadServerCounts(inserted: 100, duplicates: 0, deleted: 0)
+        )
+        XCTAssertEqual(manager.totalRecordsSynced, 100)
+
+        // Duplicate retry: 100 sent, 0 inserted, 100 duplicates -> stays 100!
+        manager.applyUploadedBatchCounts(
+            sentRecords: 100,
+            sentDeletions: 0,
+            serverCounts: SyncEngine.UploadServerCounts(inserted: 0, duplicates: 100, deleted: 0)
+        )
+        XCTAssertEqual(manager.totalRecordsSynced, 100)
+
+        // Deletion batch: 0 inserted, 25 deleted -> drops to 75!
+        manager.applyUploadedBatchCounts(
+            sentRecords: 0,
+            sentDeletions: 25,
+            serverCounts: SyncEngine.UploadServerCounts(inserted: 0, duplicates: 0, deleted: 25)
+        )
+        XCTAssertEqual(manager.totalRecordsSynced, 75)
+
+        // Idle reconciliation adopts authoritative server total.
+        manager.reconcileServerTotalRecords(60)
+        XCTAssertEqual(manager.totalRecordsSynced, 60)
+
+        // 4. gmtime_r UTC ISO-8601 serializer matches Foundation ISO8601DateFormatter byte-for-byte.
+        let ref = ISO8601DateFormatter()
+        for ts: TimeInterval in [0, 946_684_800, 1_709_208_000, 1_764_355_245.75] {
+            let d = Date(timeIntervalSince1970: ts)
+            XCTAssertEqual(HealthQueryManager.formatUTCISO8601(d), ref.string(from: d))
+        }
+    }
+
+    // MARK: - Multi-Scale Aggregations (D/W/M/Y) & Period-over-Period Comparisons
+
+    func testMultiScalePeriodResolution_DayWeekMonthYearAndComparisons() {
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = TimeZone(secondsFromGMT: 0)!
+        let now = cal.date(from: DateComponents(year: 2026, month: 11, day: 18, hour: 15, minute: 30))!
+
+        // 1. Day over Day & Same Day Last Year
+        let todayDoD = ResolvedPeriodWindow.resolve(
+            scale: .day, periodOffset: 0, comparison: .previousPeriod, now: now, calendar: cal
+        )
+        XCTAssertEqual(todayDoD.primaryLabel, "Today")
+        XCTAssertEqual(todayDoD.primaryStart, cal.date(from: DateComponents(year: 2026, month: 11, day: 18))!)
+        XCTAssertEqual(todayDoD.comparisonStart, cal.date(from: DateComponents(year: 2026, month: 11, day: 17))!)
+        XCTAssertEqual(todayDoD.comparisonEnd, todayDoD.primaryStart)
+
+        let todayYoY = ResolvedPeriodWindow.resolve(
+            scale: .day, periodOffset: 0, comparison: .samePeriodLastYear, now: now, calendar: cal
+        )
+        XCTAssertEqual(todayYoY.comparisonStart, cal.date(from: DateComponents(year: 2025, month: 11, day: 18))!)
+
+        // 2. Week over Week & Same Week Last Year
+        let weekWoW = ResolvedPeriodWindow.resolve(
+            scale: .week, periodOffset: 0, comparison: .previousPeriod, now: now, calendar: cal
+        )
+        XCTAssertEqual(weekWoW.primaryStart, cal.date(from: DateComponents(year: 2026, month: 11, day: 12))!)
+        XCTAssertEqual(weekWoW.primaryEnd, cal.date(from: DateComponents(year: 2026, month: 11, day: 19))!)
+        XCTAssertEqual(weekWoW.comparisonStart, cal.date(from: DateComponents(year: 2026, month: 11, day: 5))!)
+        XCTAssertEqual(weekWoW.comparisonEnd, weekWoW.primaryStart)
+
+        // 3. Last Month vs Same Period Last Year (exact VO2 Max user workflow: Oct 2026 vs Oct 2025)
+        let lastMonthVsYearAgo = ResolvedPeriodWindow.resolve(
+            scale: .month, periodOffset: -1, comparison: .samePeriodLastYear, now: now, calendar: cal
+        )
+        XCTAssertEqual(lastMonthVsYearAgo.primaryStart, cal.date(from: DateComponents(year: 2026, month: 10, day: 1))!)
+        XCTAssertEqual(lastMonthVsYearAgo.primaryEnd, cal.date(from: DateComponents(year: 2026, month: 11, day: 1))!)
+        XCTAssertEqual(lastMonthVsYearAgo.comparisonStart, cal.date(from: DateComponents(year: 2025, month: 10, day: 1))!)
+        XCTAssertEqual(lastMonthVsYearAgo.comparisonEnd, cal.date(from: DateComponents(year: 2025, month: 11, day: 1))!)
+
+        // 4. Last Month vs Prior Month (MoM: Oct 2026 vs Sep 2026)
+        let lastMonthMoM = ResolvedPeriodWindow.resolve(
+            scale: .month, periodOffset: -1, comparison: .previousPeriod, now: now, calendar: cal
+        )
+        XCTAssertEqual(lastMonthMoM.comparisonStart, cal.date(from: DateComponents(year: 2026, month: 9, day: 1))!)
+        XCTAssertEqual(lastMonthMoM.comparisonEnd, cal.date(from: DateComponents(year: 2026, month: 10, day: 1))!)
+
+        // 5. Year scale normalizes `.samePeriodLastYear` to `.previousPeriod` (YoY)
+        let yearWin = ResolvedPeriodWindow.resolve(
+            scale: .year, periodOffset: -1, comparison: .samePeriodLastYear, now: now, calendar: cal
+        )
+        XCTAssertEqual(yearWin.comparisonMode, .previousPeriod)
+        XCTAssertEqual(yearWin.primaryLabel, "2025")
+        XCTAssertEqual(yearWin.comparisonLabel, "2024")
+    }
+
+    func testMultiScaleVO2MaxLastMonthVsSamePeriodLastYearComparison() {
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = TimeZone(secondsFromGMT: 0)!
+        let now = cal.date(from: DateComponents(year: 2026, month: 11, day: 15, hour: 12))!
+        let window = ResolvedPeriodWindow.resolve(
+            scale: .month, periodOffset: -1, comparison: .samePeriodLastYear, now: now, calendar: cal
+        )
+
+        let oct2026Samples: [TimedQuantitySample] = [
+            TimedQuantitySample(date: cal.date(from: DateComponents(year: 2026, month: 10, day: 4, hour: 9))!, value: 47.5),
+            TimedQuantitySample(date: cal.date(from: DateComponents(year: 2026, month: 10, day: 15, hour: 17))!, value: 48.5),
+            TimedQuantitySample(date: cal.date(from: DateComponents(year: 2026, month: 10, day: 28, hour: 8))!, value: 49.5),
+        ]
+        let oct2025Samples: [TimedQuantitySample] = [
+            TimedQuantitySample(date: cal.date(from: DateComponents(year: 2025, month: 10, day: 4, hour: 10))!, value: 44.0),
+            TimedQuantitySample(date: cal.date(from: DateComponents(year: 2025, month: 10, day: 15, hour: 18))!, value: 45.0),
+            TimedQuantitySample(date: cal.date(from: DateComponents(year: 2025, month: 10, day: 28, hour: 11))!, value: 46.0),
+        ]
+
+        let summary = ComparisonMetricSummary.buildFromSamples(
+            primarySamples: oct2026Samples,
+            comparisonSamples: oct2025Samples,
+            window: window,
+            stepPadding: 4,
+            defaultRange: 25...60,
+            calendar: cal
+        )
+
+        XCTAssertEqual(summary.primaryPoints.count, 3)
+        XCTAssertEqual(summary.comparisonPoints.count, 3)
+        XCTAssertEqual(summary.primaryAverage ?? 0, 48.5, accuracy: 0.001)
+        XCTAssertEqual(summary.comparisonAverage ?? 0, 45.0, accuracy: 0.001)
+        XCTAssertEqual(summary.delta ?? 0, 3.5, accuracy: 0.001)
+
+        // Every aligned comparison point plots inside Oct 2026 X-axis domain while retaining its Oct 2025 originalDate.
+        for compPt in summary.comparisonPoints {
+            XCTAssertTrue(window.xAxisDomain.contains(compPt.date))
+            XCTAssertEqual(cal.component(.year, from: compPt.originalDate), 2025)
+            XCTAssertEqual(cal.component(.month, from: compPt.originalDate), 10)
+        }
+
+        // Scrubbing Oct 15, 2026 matches both Oct 15, 2026 (48.5) and aligned Oct 15, 2025 (45.0).
+        let midOct = cal.date(from: DateComponents(year: 2026, month: 10, day: 15, hour: 12))!
+        XCTAssertEqual(summary.nearestPrimary(to: midOct)?.value ?? 0, 48.5, accuracy: 0.001)
+        XCTAssertEqual(summary.nearestComparison(to: midOct, maxDistance: 18 * 3600)?.value ?? 0, 45.0, accuracy: 0.001)
+    }
+
+    func testMultiScaleMonthLengthAlignment_Jan31VsFeb28AndLeapYearFeb29() {
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = TimeZone(secondsFromGMT: 0)!
+        // Viewing Last Month from March 2025 -> Primary is Feb 2025 (28 days).
+        let mar2025 = cal.date(from: DateComponents(year: 2025, month: 3, day: 10, hour: 12))!
+
+        // MoM: Feb 2025 (28d) vs Jan 2025 (31d)
+        let febVsJan = ResolvedPeriodWindow.resolve(
+            scale: .month, periodOffset: -1, comparison: .previousPeriod, now: mar2025, calendar: cal
+        )
+        let janSamples = (1...31).map { day in
+            TimedQuantitySample(
+                date: cal.date(from: DateComponents(year: 2025, month: 1, day: day, hour: 10))!,
+                value: Double(day)
+            )
+        }
+        let febSamples = (1...28).map { day in
+            TimedQuantitySample(
+                date: cal.date(from: DateComponents(year: 2025, month: 2, day: day, hour: 10))!,
+                value: 20.0
+            )
+        }
+        let momSummary = ComparisonMetricSummary.buildFromSamples(
+            primarySamples: febSamples,
+            comparisonSamples: janSamples,
+            window: febVsJan,
+            stepPadding: 5,
+            defaultRange: 0...50,
+            calendar: cal
+        )
+        // Aligned curve clips Jan 29, 30, 31 so X-axis never overflows Feb 28,
+        // while `comparisonAverage` still averages all 31 true January days (mean of 1...31 = 16.0).
+        XCTAssertEqual(momSummary.comparisonPoints.count, 28)
+        XCTAssertEqual(momSummary.comparisonAverage ?? 0, 16.0, accuracy: 0.001)
+        XCTAssertTrue(momSummary.comparisonPoints.allSatisfy { febVsJan.xAxisDomain.contains($0.date) })
+
+        // Leap year: Feb 2025 (28d) vs Feb 2024 (29d)
+        let febVsLeapFeb = ResolvedPeriodWindow.resolve(
+            scale: .month, periodOffset: -1, comparison: .samePeriodLastYear, now: mar2025, calendar: cal
+        )
+        let feb29_2024 = cal.date(from: DateComponents(year: 2024, month: 2, day: 29, hour: 12))!
+        XCTAssertNil(febVsLeapFeb.alignComparisonDate(feb29_2024, calendar: cal))
+    }
+
+    func testMultiScaleEnergyAndSleepComparisonSummaries() {
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = TimeZone(secondsFromGMT: 0)!
+        let now = cal.date(from: DateComponents(year: 2026, month: 11, day: 28, hour: 12, minute: 0))!
+        let todayStart = cal.startOfDay(for: now)
+        let yesterdayStart = cal.date(byAdding: .day, value: -1, to: todayStart)!
+
+        // 1. Day-over-Day Energy at 12:00 compares Today 00:00..12:00 against Yesterday 00:00..12:00,
+        // NOT against Yesterday's full 24h total!
+        let dayWin = ResolvedPeriodWindow.resolve(
+            scale: .day, periodOffset: 0, comparison: .previousPeriod, now: now, calendar: cal
+        )
+        let pBasal = [todayStart.addingTimeInterval(6 * 3600): 800.0]
+        let pActive = [todayStart.addingTimeInterval(9 * 3600): 350.0] // 1,150 kcal by noon
+        let cBasal = [
+            yesterdayStart.addingTimeInterval(6 * 3600): 800.0,
+            yesterdayStart.addingTimeInterval(18 * 3600): 900.0 // afternoon/evening after noon
+        ]
+        let cActive = [
+            yesterdayStart.addingTimeInterval(9 * 3600): 250.0, // 1,050 kcal by noon yesterday
+            yesterdayStart.addingTimeInterval(19 * 3600): 400.0
+        ]
+        let energyDoD = EnergyPeriodComparisonSummary.build(
+            primaryBasal: pBasal,
+            primaryActive: pActive,
+            comparisonBasal: cBasal,
+            comparisonActive: cActive,
+            window: dayWin,
+            now: now,
+            calendar: cal
+        )
+        XCTAssertEqual(energyDoD.headlineTDEE ?? 0, 1150.0, accuracy: 0.01)
+        XCTAssertEqual(energyDoD.comparisonHeadlineTDEE ?? 0, 1050.0, accuracy: 0.01)
+        XCTAssertEqual(energyDoD.deltaTDEE ?? 0, 100.0, accuracy: 0.01)
+        // Full 24h comparison trajectory is still plotted (both morning + evening buckets).
+        XCTAssertEqual(energyDoD.comparisonPoints.count, 4)
+
+        // 2. Multi-scale Sleep Week-over-Week stage aggregation & Watch source priority
+        let weekWin = ResolvedPeriodWindow.resolve(
+            scale: .week, periodOffset: 0, comparison: .previousPeriod, now: now, calendar: cal
+        )
+        let nightStart = todayStart.addingTimeInterval(-2 * 3600) // 22:00 prior night
+        let deepEnd = todayStart.addingTimeInterval(0 * 3600)    // 2h deep
+        let coreEnd = todayStart.addingTimeInterval(4 * 3600)    // 4h core
+        let remEnd = todayStart.addingTimeInterval(6 * 3600)     // 2h REM -> 8h total asleep
+
+        let compNightStart = todayStart.addingTimeInterval(-7 * 86_400 - 1 * 3600) // 23:00 1 week ago
+        let compNightEnd = todayStart.addingTimeInterval(-7 * 86_400 + 6 * 3600)   // 7h core
+
+        let sleepWoW = SleepPeriodComparisonSummary.build(
+            primarySamples: [
+                RawSleepSample(startDate: nightStart, endDate: deepEnd, categoryValue: 5, sourceKey: "Watch", isWatchSource: true), // asleepDeep = 5
+                RawSleepSample(startDate: deepEnd, endDate: coreEnd, categoryValue: 3, sourceKey: "Watch", isWatchSource: true),    // asleepCore = 3
+                RawSleepSample(startDate: coreEnd, endDate: remEnd, categoryValue: 4, sourceKey: "Watch", isWatchSource: true),     // asleepREM = 4
+                // Duplicate coarse iPhone sample on same night must NOT double-count sleep!
+                RawSleepSample(startDate: nightStart, endDate: remEnd, categoryValue: 1, sourceKey: "iPhone", isWatchSource: false)
+            ],
+            comparisonSamples: [
+                RawSleepSample(startDate: compNightStart, endDate: compNightEnd, categoryValue: 3, sourceKey: "Watch", isWatchSource: true)
+            ],
+            window: weekWin,
+            calendar: cal
+        )
+        XCTAssertEqual((sleepWoW.averageAsleepSeconds ?? 0) / 3600.0, 8.0, accuracy: 0.01)
+        XCTAssertEqual((sleepWoW.comparisonAverageAsleepSeconds ?? 0) / 3600.0, 7.0, accuracy: 0.01)
+        XCTAssertEqual((sleepWoW.deltaAsleepSeconds ?? 0) / 3600.0, 1.0, accuracy: 0.01)
+    }
+
+    // MARK: - Selectable Dashboard Cards vs All Cards View
+
+    func testDashboardCardPreferences_AllVsCustomPreservesSelectionAndOrder() {
+        var prefs = DashboardCardPreferences()
+        XCTAssertEqual(prefs.mode, .all)
+        XCTAssertEqual(prefs.visibleCards, DashboardCardKind.allCases)
+        XCTAssertEqual(prefs.selectedCount, DashboardCardKind.allCases.count)
+
+        // Apply Fitness preset -> switches to `.custom` with 4 cards
+        prefs.applyPreset(.fitness)
+        XCTAssertEqual(prefs.mode, .custom)
+        XCTAssertEqual(prefs.selectedCount, 4)
+        XCTAssertEqual(
+            prefs.visibleCards,
+            [.heartRate, .energy, .cardioFitness, .gaitBiomechanics]
+        )
+
+        // Move Cardio Fitness to the very top of the dashboard
+        if let cardioIdx = prefs.orderedCards.firstIndex(of: .cardioFitness) {
+            prefs.move(fromOffsets: IndexSet(integer: cardioIdx), toOffset: 0)
+        }
+        XCTAssertEqual(prefs.visibleCards.first, .cardioFitness)
+
+        // Switching to `.all` shows every card (with Cardio Fitness still first!) WITHOUT losing the 4-card custom set!
+        prefs.mode = .all
+        XCTAssertEqual(prefs.visibleCards.count, DashboardCardKind.allCases.count)
+        XCTAssertEqual(prefs.visibleCards.first, .cardioFitness)
+        XCTAssertEqual(prefs.selectedCount, 4)
+
+        // Round-trip through `@AppStorage` raw strings and switch back to `.custom`
+        var reloaded = DashboardCardPreferences(
+            modeRaw: prefs.modeRawValue,
+            selectedRaw: prefs.selectedRawValue,
+            orderRaw: prefs.orderRawValue
+        )
+        reloaded.mode = .custom
+        XCTAssertEqual(
+            reloaded.visibleCards,
+            [.cardioFitness, .heartRate, .energy, .gaitBiomechanics]
+        )
+
+        // Clearing all cards persists empty state cleanly (using sentinel rather than reverting to default all)
+        reloaded.selectNone()
+        let emptyReloaded = DashboardCardPreferences(
+            modeRaw: reloaded.modeRawValue,
+            selectedRaw: reloaded.selectedRawValue,
+            orderRaw: reloaded.orderRawValue
+        )
+        XCTAssertEqual(emptyReloaded.mode, .custom)
+        XCTAssertTrue(emptyReloaded.visibleCards.isEmpty)
+
+        // Partial stored order automatically appends any missing cards so new cards are never stranded
+        let partialOrder = DashboardCardPreferences(
+            modeRaw: DashboardDeckMode.all.rawValue,
+            selectedRaw: DashboardCardPreferences.defaultSelectedRaw,
+            orderRaw: "cardioFitness,sleep"
+        )
+        XCTAssertEqual(partialOrder.orderedCards.count, DashboardCardKind.allCases.count)
+        XCTAssertEqual(Array(partialOrder.orderedCards.prefix(2)), [.cardioFitness, .sleep])
+    }
+
+    // MARK: - Gait Stencil Body Profile (HealthKit Sex, Height & Build + User Overrides)
+
+    func testGaitBodyProfile_InfersSexHeightAndBuildFromHealthDataAndRespectsOverrides() {
+        // 1. Female runner with 166 cm, 68 kg (BMI ~24.7), low 21% body fat -> inferred Athletic build!
+        let detectedFemaleAthlete = DetectedBodyProfile.fromHealthReadings(
+            sex: .female,
+            heightCm: 166.0,
+            weightKg: 68.0,
+            bmi: nil,
+            bodyFatRaw: 0.21 // fractional HealthKit percent normalized to 21%
+        )
+        XCTAssertEqual(detectedFemaleAthlete.sex, .female)
+        XCTAssertEqual(detectedFemaleAthlete.heightCm ?? 0, 166.0, accuracy: 0.01)
+        XCTAssertEqual(detectedFemaleAthlete.bodyFatPercent ?? 0, 21.0, accuracy: 0.01)
+        XCTAssertEqual(detectedFemaleAthlete.inferredBuild, .athletic)
+
+        let autoResolved = ResolvedGaitBodyProfile.resolve(
+            detected: detectedFemaleAthlete,
+            overrides: GaitProfileOverrides()
+        )
+        XCTAssertEqual(autoResolved.form, .female)
+        XCTAssertEqual(autoResolved.build, .athletic)
+        XCTAssertEqual(autoResolved.heightCm, 166.0, accuracy: 0.01)
+        XCTAssertTrue(autoResolved.formIsFromHealth)
+        XCTAssertTrue(autoResolved.buildIsFromHealth)
+        XCTAssertTrue(autoResolved.heightIsFromHealth)
+        XCTAssertFalse(autoResolved.hasAnyOverride)
+        XCTAssertEqual(autoResolved.form.femininityFactor, 1.0, accuracy: 0.001)
+
+        // 2. BMI tier boundaries without body fat: Lean (<20.3), Athletic (<24.5), Average (<28.5), Broad (>=28.5)
+        XCTAssertEqual(
+            DetectedBodyProfile.fromHealthReadings(sex: .male, heightCm: 185, weightKg: 65, bmi: nil, bodyFatRaw: nil).inferredBuild,
+            .lean
+        )
+        XCTAssertEqual(
+            DetectedBodyProfile.fromHealthReadings(sex: .male, heightCm: 180, weightKg: 86, bmi: nil, bodyFatRaw: nil).inferredBuild,
+            .average
+        )
+        XCTAssertEqual(
+            DetectedBodyProfile.fromHealthReadings(sex: .male, heightCm: 175, weightKg: 94, bmi: nil, bodyFatRaw: nil).inferredBuild,
+            .broad
+        )
+
+        // 3. User overrides supersede HealthKit values cleanly and round-trip via `@AppStorage` raw values
+        var overrides = GaitProfileOverrides(formRaw: "male", buildRaw: "broad", heightCmRaw: 194)
+        let overridden = ResolvedGaitBodyProfile.resolve(detected: detectedFemaleAthlete, overrides: overrides)
+        XCTAssertEqual(overridden.form, .male)
+        XCTAssertEqual(overridden.build, .broad)
+        XCTAssertEqual(overridden.heightCm, 194.0, accuracy: 0.01)
+        XCTAssertTrue(overridden.hasAnyOverride)
+        XCTAssertGreaterThan(overridden.limbLengthScale, autoResolved.limbLengthScale)
+
+        // Resetting overrides falls right back to HealthKit auto-detected profile!
+        overrides.resetToHealthData()
+        let reset = ResolvedGaitBodyProfile.resolve(detected: detectedFemaleAthlete, overrides: overrides)
+        XCTAssertEqual(reset, autoResolved)
+        XCTAssertEqual(ResolvedGaitBodyProfile.formatHeightWithImperial(178.0), "178 cm (5'10\")")
     }
 }

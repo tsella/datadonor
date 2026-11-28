@@ -2,20 +2,32 @@ import SwiftUI
 
 struct SettingsView: View {
     @AppStorage("customServerURL") private var customServerURL = ""
+    @AppStorage(DashboardCardPreferences.modeStorageKey) private var deckModeRaw = DashboardDeckMode.all.rawValue
+    @AppStorage(DashboardCardPreferences.selectedStorageKey) private var selectedCardsRaw = DashboardCardPreferences.defaultSelectedRaw
+    @AppStorage(DashboardCardPreferences.orderStorageKey) private var cardOrderRaw = DashboardCardPreferences.defaultOrderRaw
+    @AppStorage(GaitProfileOverrides.formStorageKey) private var gaitFormRaw = "auto"
+    @AppStorage(GaitProfileOverrides.buildStorageKey) private var gaitBuildRaw = "auto"
+    @AppStorage(GaitProfileOverrides.heightStorageKey) private var gaitHeightRaw: Double = 0
     @EnvironmentObject private var serverDiscoveryManager: ServerDiscoveryManager
     @EnvironmentObject private var healthQueryManager: HealthQueryManager
     @EnvironmentObject private var syncEngine: SyncEngine
     
     @State private var apiKey: String = ServerResolver.loadApiKey()
+    @State private var draftCustomServerURL: String = ""
     @State private var apiKeySaveError: String?
+    @State private var apiKeyPersistTask: Task<Void, Never>?
+    @State private var hasUnflushedApiKey = false
     @State private var isRevealingApiKey = false
     @State private var isShowingQRScanner = false
+    @State private var isShowingCardPicker = false
+    @State private var isShowingGaitProfile = false
     @State private var isShowingResetConfirmation = false
     @State private var connectionStatusMessage: String?
     @State private var connectionStatusSuccess = false
     @State private var isTestingConnection = false
     @State private var testConnectionTask: Task<Void, Never>?
     @State private var testConnectionGuard = FetchGenerationGuard()
+    @State private var pinResetTrigger = 0
     
     @State private var approvedServers: [String] = ServerResolver.approvedServers()
     
@@ -27,10 +39,12 @@ struct SettingsView: View {
                         TextField("API Key", text: $apiKey)
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled(true)
+                            .onSubmit { flushApiKeyIfNeeded() }
                     } else {
                         SecureField("API Key", text: $apiKey)
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled(true)
+                            .onSubmit { flushApiKeyIfNeeded() }
                     }
                     Button(action: { isRevealingApiKey.toggle() }) {
                         Image(systemName: isRevealingApiKey ? "eye.slash" : "eye")
@@ -108,18 +122,46 @@ struct SettingsView: View {
                 }
             }
             
-            Section(header: Text("Server Override"), footer: Text("Leave blank to use automatic mDNS discovery (_datadonor._tcp).")) {
-                TextField("Custom Server URL", text: $customServerURL)
+            Section(header: Text("Server Override"), footer: Text("Enter an https:// URL and tap Apply Override, or leave blank to use automatic mDNS discovery (_datadonor._tcp).")) {
+                TextField("https://192.168.1.5:8443", text: $draftCustomServerURL)
                     .keyboardType(.URL)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled(true)
+                    .onSubmit {
+                        applyCustomOverride()
+                    }
 
-                if ServerResolver.overrideIsInvalid(customServerURL) {
+                if ServerResolver.overrideIsInvalid(draftCustomServerURL) {
                     Label(
-                        "Not a valid URL. Include the scheme, e.g. https://192.168.1.5:8443",
+                        "Invalid URL. Use https:// (cleartext http:// is blocked), e.g. https://192.168.1.5:8443",
                         systemImage: "exclamationmark.triangle.fill")
                         .font(.caption)
                         .foregroundColor(.orange)
+                }
+
+                if hasPendingOverrideChange {
+                    Button("Apply Override") {
+                        applyCustomOverride()
+                    }
+                    .disabled(ServerResolver.overrideIsInvalid(draftCustomServerURL))
+                }
+
+                if !customServerURL.isEmpty || !draftCustomServerURL.isEmpty {
+                    Button("Clear Override", role: .destructive) {
+                        draftCustomServerURL = ""
+                        customServerURL = ""
+                    }
+                }
+
+                let _ = pinResetTrigger
+                if let overrideHost = ServerResolver.parseOverride(customServerURL)?.host,
+                   ServerTrustStore.shared.storedPin(for: overrideHost) != nil {
+                    Button("Reset Certificate Pin") {
+                        ServerTrustStore.shared.forget(host: overrideHost)
+                        pinResetTrigger &+= 1
+                        connectionStatusMessage = "Cleared pinned certificate for \(overrideHost). Test Connection to trust its new certificate."
+                        connectionStatusSuccess = true
+                    }
                 }
 
                 if customServerURL.isEmpty {
@@ -134,6 +176,53 @@ struct SettingsView: View {
                             Text("Searching...")
                                 .foregroundColor(.orange)
                         }
+                    }
+                } else {
+                    HStack {
+                        Text("Committed Override:")
+                            .foregroundColor(.secondary)
+                        Spacer()
+                        Text(customServerURL)
+                            .font(.caption)
+                            .foregroundColor(.green)
+                            .lineLimit(1)
+                    }
+                }
+            }
+
+            Section(
+                header: Text("Dashboard Cards"),
+                footer: Text("Choose which cards appear in My Cards view vs All Cards view, reorder cards, or customize the Gait Biomechanics stencil profile.")
+            ) {
+                let prefs = cardPreferencesBinding.wrappedValue
+                Button {
+                    isShowingCardPicker = true
+                } label: {
+                    HStack {
+                        Label("Visible Cards & Order", systemImage: "rectangle.stack.fill")
+                            .foregroundColor(.primary)
+                        Spacer()
+                        Text(prefs.mode == .all ? "All Cards" : "\(prefs.selectedCount) of \(prefs.totalCount)")
+                            .foregroundColor(.secondary)
+                        Image(systemName: "chevron.right")
+                            .font(.caption.weight(.semibold))
+                            .foregroundColor(.secondary.opacity(0.6))
+                    }
+                }
+
+                let gaitOv = gaitOverridesBinding.wrappedValue
+                Button {
+                    isShowingGaitProfile = true
+                } label: {
+                    HStack {
+                        Label("Gait Body Stencil", systemImage: "figure.walk")
+                            .foregroundColor(.primary)
+                        Spacer()
+                        Text(gaitOv.hasAnyOverride ? "Custom" : "Auto (Health)")
+                            .foregroundColor(.secondary)
+                        Image(systemName: "chevron.right")
+                            .font(.caption.weight(.semibold))
+                            .foregroundColor(.secondary.opacity(0.6))
                     }
                 }
             }
@@ -167,16 +256,21 @@ struct SettingsView: View {
         .navigationBarTitleDisplayMode(.inline)
         .onAppear {
             apiKey = ServerResolver.loadApiKey()
+            draftCustomServerURL = customServerURL
             approvedServers = ServerResolver.approvedServers()
         }
-        .onChange(of: apiKey) { _, newValue in
-            persistApiKey(newValue)
+        .onChange(of: apiKey) { _, _ in
+            scheduleDebouncedApiKeySave()
             cancelTestConnection(clearMessage: true)
         }
-        .onChange(of: customServerURL) {
+        .onChange(of: customServerURL) { _, newValue in
+            if draftCustomServerURL != newValue {
+                draftCustomServerURL = newValue
+            }
             cancelTestConnection(clearMessage: true)
         }
         .onDisappear {
+            flushApiKeyIfNeeded()
             cancelTestConnection(clearMessage: false)
         }
         .alert("Reset Sync State?", isPresented: $isShowingResetConfirmation) {
@@ -189,12 +283,105 @@ struct SettingsView: View {
         }
         .sheet(isPresented: $isShowingQRScanner) {
             QRScannerView { scannedKey in
+                apiKeyPersistTask?.cancel()
                 apiKey = scannedKey
+                hasUnflushedApiKey = false
                 persistApiKey(scannedKey)
                 isShowingQRScanner = false
             }
             .ignoresSafeArea()
         }
+        .sheet(isPresented: $isShowingCardPicker) {
+            DashboardCardPickerSheet(preferences: cardPreferencesBinding)
+                .presentationDetents([.medium, .large])
+        }
+        .sheet(isPresented: $isShowingGaitProfile) {
+            let cachedGait = VitalsSnapshotCache().load()?.gait
+            GaitBodyProfileSheet(
+                detected: cachedGait?.detectedBodyProfile ?? .empty,
+                summaryPreview: cachedGait,
+                overrides: gaitOverridesBinding
+            )
+            .presentationDetents([.medium, .large])
+        }
+    }
+
+    private var gaitOverridesBinding: Binding<GaitProfileOverrides> {
+        Binding(
+            get: {
+                GaitProfileOverrides(
+                    formRaw: gaitFormRaw,
+                    buildRaw: gaitBuildRaw,
+                    heightCmRaw: gaitHeightRaw
+                )
+            },
+            set: { updated in
+                gaitFormRaw = updated.formRawValue
+                gaitBuildRaw = updated.buildRawValue
+                gaitHeightRaw = updated.heightRawValue
+            }
+        )
+    }
+
+    private var cardPreferencesBinding: Binding<DashboardCardPreferences> {
+        Binding(
+            get: {
+                DashboardCardPreferences(
+                    modeRaw: deckModeRaw,
+                    selectedRaw: selectedCardsRaw,
+                    orderRaw: cardOrderRaw
+                )
+            },
+            set: { updated in
+                deckModeRaw = updated.modeRawValue
+                selectedCardsRaw = updated.selectedRawValue
+                cardOrderRaw = updated.orderRawValue
+            }
+        )
+    }
+
+    private var hasPendingOverrideChange: Bool {
+        let trimmedDraft = draftCustomServerURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmedDraft.isEmpty {
+            return !customServerURL.isEmpty
+        }
+        if let parsed = ServerResolver.parseOverride(trimmedDraft) {
+            return ServerResolver.canonical(parsed) != customServerURL
+        }
+        return false
+    }
+
+    private func applyCustomOverride() {
+        let trimmed = draftCustomServerURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty {
+            customServerURL = ""
+            draftCustomServerURL = ""
+            return
+        }
+        guard let parsed = ServerResolver.parseOverride(trimmed) else { return }
+        let canonical = ServerResolver.canonical(parsed)
+        ServerResolver.approve(parsed)
+        approvedServers = ServerResolver.approvedServers()
+        customServerURL = canonical
+        draftCustomServerURL = canonical
+    }
+
+    private func scheduleDebouncedApiKeySave() {
+        hasUnflushedApiKey = true
+        apiKeyPersistTask?.cancel()
+        apiKeyPersistTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 250_000_000)
+            guard !Task.isCancelled else { return }
+            flushApiKeyIfNeeded()
+        }
+    }
+
+    private func flushApiKeyIfNeeded() {
+        apiKeyPersistTask?.cancel()
+        apiKeyPersistTask = nil
+        guard hasUnflushedApiKey else { return }
+        hasUnflushedApiKey = false
+        persistApiKey(apiKey)
     }
 
     private func persistApiKey(_ value: String) {
@@ -223,6 +410,7 @@ struct SettingsView: View {
     }
 
     private func startTestConnection(url: URL) {
+        flushApiKeyIfNeeded()
         testConnectionTask?.cancel()
         let generation = testConnectionGuard.beginNext()
         let keySnapshot = apiKey

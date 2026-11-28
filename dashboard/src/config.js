@@ -10,12 +10,12 @@ const ROOT = path.resolve(__dirname, '..');
 
 module.exports = {
   root: ROOT,
-  /* Bind address is configurable because of how this is usually exposed. A
-     reverse proxy that owns the public port cannot share it with a listener on
-     0.0.0.0, which covers every local address. Bind the loopback address and let
-     the proxy forward to it. */
-  bindHost: process.env.DASH_HOST || '0.0.0.0',
+  /* Default to loopback so personal biometric data is never exposed unauthenticated
+     across Wi-Fi/LAN. Set DASH_HOST=0.0.0.0 (paired with DASH_TOKEN) if intentionally
+     exposing on a trusted LAN or behind an authenticating reverse proxy. */
+  bindHost: process.env.DASH_HOST || '127.0.0.1',
   port: Number(process.env.DASH_PORT || 8765),
+  authToken: process.env.DASH_TOKEN || '',
 
   /* Data sources. Both are opened READ-ONLY; the dashboard never writes.
      The archive is the ingest server's database next door. The second database is

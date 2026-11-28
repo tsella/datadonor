@@ -1,5 +1,6 @@
 const sqlite3 = require('sqlite3').verbose();
 const { open } = require('sqlite');
+const fs = require('fs');
 const path = require('path');
 const { loadConfig } = require('./configManager');
 const logger = require('./logger');
@@ -11,11 +12,18 @@ let dbPromise;
 
 async function setupDatabase() {
     logger.info('Initializing SQLite database...');
+    fs.mkdirSync(path.dirname(dbPath), { recursive: true, mode: 0o700 });
     
     const db = await open({
         filename: dbPath,
         driver: sqlite3.Database
     });
+
+    try {
+        fs.chmodSync(dbPath, 0o600);
+    } catch (err) {
+        // Best-effort on filesystems without POSIX chmod.
+    }
     
     // Enable WAL mode for better concurrency and performance
     await db.exec('PRAGMA journal_mode = WAL');
@@ -82,6 +90,7 @@ async function setupDatabase() {
     `);
 
     await db.exec(`CREATE INDEX IF NOT EXISTS idx_metrics_type_date ON health_metrics(data_type, start_date);`);
+    await db.exec(`CREATE INDEX IF NOT EXISTS idx_daily_stats_date_type ON daily_sync_stats(date_bucket, data_type);`);
 
     // Backfill summary table if needed. Probe with LIMIT 1 rather than COUNT(*) so
     // startup does not scan the entire table on every boot.

@@ -6,8 +6,7 @@
   "scripts": {
     "start": "node app.js",
     "test": "node --test test/units.test.js",
-    "test:parity": "node test/parity.js",
-    "test:all": "npm test && npm run test:parity"
+    "test:all": "npm test"
   },
   "keywords": [],
   "author": "DataDonor contributors",

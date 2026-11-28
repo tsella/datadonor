@@ -1,4 +1,5 @@
 import SwiftUI
+import HealthKit
 
 /// Verified server connection status displayed on the front page.
 ///
@@ -62,14 +63,38 @@ struct ContentView: View {
     @EnvironmentObject var syncEngine: SyncEngine
     @AppStorage("customServerURL") private var customServerURL = ""
     @AppStorage("cardCollapsed_server") private var isServerCardCollapsed = false
+    @AppStorage(DashboardCardPreferences.modeStorageKey) private var deckModeRaw = DashboardDeckMode.all.rawValue
+    @AppStorage(DashboardCardPreferences.selectedStorageKey) private var selectedCardsRaw = DashboardCardPreferences.defaultSelectedRaw
+    @AppStorage(DashboardCardPreferences.orderStorageKey) private var cardOrderRaw = DashboardCardPreferences.defaultOrderRaw
 
     @StateObject private var vitalsStore = HealthVitalsStore()
     @State private var showSplash = true
+    @State private var isShowingCardPicker = false
     @State private var connectionStatus: ServerConnectionStatus = .discovering
     @State private var connectionCheckTask: Task<Void, Never>?
     @State private var connectionCheckGuard = FetchGenerationGuard()
 
+    private var cardPreferencesBinding: Binding<DashboardCardPreferences> {
+        Binding(
+            get: {
+                DashboardCardPreferences(
+                    modeRaw: deckModeRaw,
+                    selectedRaw: selectedCardsRaw,
+                    orderRaw: cardOrderRaw
+                )
+            },
+            set: { updated in
+                deckModeRaw = updated.modeRawValue
+                selectedCardsRaw = updated.selectedRawValue
+                cardOrderRaw = updated.orderRawValue
+            }
+        )
+    }
+
     var body: some View {
+        let cardPrefs = cardPreferencesBinding.wrappedValue
+        let visibleCards = cardPrefs.visibleCards
+
         ZStack {
             NavigationStack {
             ZStack {
@@ -78,17 +103,21 @@ struct ContentView: View {
 
                 ScrollView(showsIndicators: false) {
                     VStack(spacing: AppTheme.Layout.cardStackSpacing) {
-                        serverConnectionCard
-                            .padding(.horizontal, AppTheme.Layout.screenHorizontalPadding)
-
-                        DashboardView()
-                            .padding(.horizontal, AppTheme.Layout.screenHorizontalPadding)
-
-                        VitalsCardsSection(
-                            vitalsStore: vitalsStore,
-                            isAuthorized: healthStoreManager.isAuthorized
+                        DashboardDeckControlBar(
+                            preferences: cardPreferencesBinding,
+                            onOpenPicker: { isShowingCardPicker = true }
                         )
                         .padding(.horizontal, AppTheme.Layout.screenHorizontalPadding)
+
+                        if visibleCards.isEmpty {
+                            emptyCustomDeckCard
+                                .padding(.horizontal, AppTheme.Layout.screenHorizontalPadding)
+                        } else {
+                            ForEach(visibleCards) { cardKind in
+                                dashboardCardView(for: cardKind)
+                                    .padding(.horizontal, AppTheme.Layout.screenHorizontalPadding)
+                            }
+                        }
 
                         if !healthStoreManager.isAuthorized {
                             primaryActionButton(
@@ -101,17 +130,22 @@ struct ContentView: View {
                             .padding(.horizontal, AppTheme.Layout.screenHorizontalPadding)
                         }
                     }
-                    .padding(.top, 14)
+                    .padding(.top, 12)
                     .padding(.bottom, 28)
                 }
                 .safeAreaInset(edge: .top, spacing: 0) {
-                    pinnedHeaderBar
+                    pinnedHeaderBar(isCustomDeck: cardPrefs.mode == .custom)
                 }
             }
             .navigationTitle("")
             .navigationBarHidden(true)
+            .sheet(isPresented: $isShowingCardPicker) {
+                DashboardCardPickerSheet(preferences: cardPreferencesBinding)
+                    .presentationDetents([.medium, .large])
+            }
             .task {
-                vitalsStore.refresh(
+                healthStoreManager.refreshAuthorizationIfNeeded()
+                vitalsStore.refreshIfNeeded(
                     healthStore: healthStoreManager.healthStore,
                     isAuthorized: healthStoreManager.isAuthorized
                 )
@@ -127,7 +161,8 @@ struct ContentView: View {
                 switch newPhase {
                 case .active:
                     serverDiscoveryManager.startDiscovery()
-                    vitalsStore.refresh(
+                    healthStoreManager.refreshAuthorizationIfNeeded()
+                    vitalsStore.refreshIfNeeded(
                         healthStore: healthStoreManager.healthStore,
                         isAuthorized: healthStoreManager.isAuthorized
                     )
@@ -159,7 +194,11 @@ struct ContentView: View {
                         healthStore: healthStoreManager.healthStore,
                         isAuthorized: healthStoreManager.isAuthorized
                     )
-                    refreshConnectionStatus()
+                    if case .connected = connectionStatus {
+                        // Sync already verified connectivity; skip redundant /ping probe.
+                    } else {
+                        refreshConnectionStatus()
+                    }
                 }
                 // Defer out of SwiftUI's CoreAnimation commit handler phase so UIKit's
                 // idle-timer transaction doesn't trigger CA::Transaction::add_commit_handler errors.
@@ -198,7 +237,80 @@ struct ContentView: View {
 
     // MARK: - Subviews
 
-    private var pinnedHeaderBar: some View {
+    @ViewBuilder
+    private func dashboardCardView(for kind: DashboardCardKind) -> some View {
+        switch kind {
+        case .serverConnection:
+            serverConnectionCard
+        case .syncHistory:
+            DashboardView()
+        case .heartRate, .sleep, .overnightVitals, .readiness, .energy, .cardioFitness, .gaitBiomechanics:
+            IsolatedVitalCardView(
+                kind: kind,
+                vitalsStore: vitalsStore,
+                healthStore: healthStoreManager.healthStore,
+                isAuthorized: healthStoreManager.isAuthorized
+            )
+        }
+    }
+
+    private var emptyCustomDeckCard: some View {
+        VStack(spacing: 12) {
+            Image(systemName: "rectangle.stack.badge.plus")
+                .font(.system(size: 28, weight: .semibold))
+                .foregroundColor(AppTheme.Colors.teal)
+
+            Text("No Cards Selected")
+                .font(.system(.headline, design: .rounded))
+                .foregroundColor(.primary)
+
+            Text("Choose which health and sync cards appear in My Cards, or switch back to All Cards.")
+                .font(.subheadline)
+                .foregroundColor(.secondary)
+                .multilineTextAlignment(.center)
+
+            HStack(spacing: 10) {
+                Button {
+                    isShowingCardPicker = true
+                } label: {
+                    Label("Choose Cards", systemImage: "slider.horizontal.3")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundColor(.white)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 9)
+                        .background(Capsule().fill(AppTheme.Colors.teal))
+                }
+                .buttonStyle(.plain)
+
+                Button {
+                    withAnimation(AppTheme.Animations.collapse) {
+                        deckModeRaw = DashboardDeckMode.all.rawValue
+                    }
+                } label: {
+                    Text("Show All Cards")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundColor(.primary)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 9)
+                        .background(Capsule().fill(AppTheme.Colors.insetSurface))
+                        .overlay(Capsule().strokeBorder(AppTheme.Colors.cardBorder, lineWidth: 1))
+                }
+                .buttonStyle(.plain)
+            }
+            .padding(.top, 2)
+        }
+        .padding(24)
+        .frame(maxWidth: .infinity)
+        .background(AppTheme.Colors.cardSurface)
+        .clipShape(RoundedRectangle(cornerRadius: AppTheme.Layout.cardCornerRadius, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: AppTheme.Layout.cardCornerRadius, style: .continuous)
+                .strokeBorder(AppTheme.Colors.cardBorder, lineWidth: 1)
+        )
+        .shadow(color: AppTheme.Colors.cardShadow, radius: 12, x: 0, y: 6)
+    }
+
+    private func pinnedHeaderBar(isCustomDeck: Bool) -> some View {
         VStack(spacing: 0) {
             HStack(alignment: .center, spacing: 10) {
                 Image("Logo")
@@ -215,6 +327,27 @@ struct ContentView: View {
                 Spacer()
 
                 syncCircleButton
+
+                Button {
+                    isShowingCardPicker = true
+                } label: {
+                    Image(systemName: isCustomDeck ? "rectangle.stack.fill" : "rectangle.stack")
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundColor(isCustomDeck ? AppTheme.Colors.teal : .secondary)
+                        .frame(width: 42, height: 42)
+                        .background(AppTheme.Colors.cardSurface)
+                        .clipShape(Circle())
+                        .overlay(
+                            Circle()
+                                .strokeBorder(
+                                    isCustomDeck ? AppTheme.Colors.teal.opacity(0.45) : AppTheme.Colors.subtleBorder,
+                                    lineWidth: isCustomDeck ? 1.25 : 0.75
+                                )
+                        )
+                        .shadow(color: AppTheme.Colors.cardShadow, radius: 5, x: 0, y: 2)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Customize Dashboard Cards")
 
                 NavigationLink(destination: SettingsView()) {
                     Image(systemName: "gearshape.fill")
@@ -415,7 +548,7 @@ struct ContentView: View {
                     serverCardRetryButton
                 }
             case .invalidURL:
-                Text("Include a scheme, e.g. https://192.168.1.5:8443")
+                Text("Use an https:// URL, e.g. https://192.168.1.5:8443")
                     .font(.subheadline)
                     .foregroundColor(.secondary)
             case .discovering:
@@ -538,55 +671,72 @@ struct ContentView: View {
     }
 }
 
-/// Isolates vitals cards from `HealthQueryManager` observation so rapid `totalRecordsSynced`
-/// updates during a sync never trigger unnecessary chart re-renders.
-private struct VitalsCardsSection: View {
+/// Isolates individual vitals cards from `HealthQueryManager` observation so rapid
+/// `totalRecordsSynced` updates during a sync never trigger unnecessary chart re-renders.
+private struct IsolatedVitalCardView: View {
+    let kind: DashboardCardKind
     @ObservedObject var vitalsStore: HealthVitalsStore
+    let healthStore: HKHealthStore
     let isAuthorized: Bool
 
     var body: some View {
-        VStack(spacing: AppTheme.Layout.cardStackSpacing) {
+        switch kind {
+        case .heartRate:
             HeartRateCardView(
                 summary: vitalsStore.heartRate,
                 isAuthorized: isAuthorized,
-                isLoading: vitalsStore.isLoading
+                isLoading: vitalsStore.isLoading,
+                vitalsStore: vitalsStore,
+                healthStore: healthStore
             )
-
+        case .sleep:
             SleepCardView(
                 summary: vitalsStore.sleep,
                 isAuthorized: isAuthorized,
-                isLoading: vitalsStore.isLoading
+                isLoading: vitalsStore.isLoading,
+                vitalsStore: vitalsStore,
+                healthStore: healthStore
             )
-
+        case .overnightVitals:
             OvernightVitalsCardView(
                 summary: vitalsStore.overnightVitals,
                 isAuthorized: isAuthorized,
-                isLoading: vitalsStore.isLoading
+                isLoading: vitalsStore.isLoading,
+                vitalsStore: vitalsStore,
+                healthStore: healthStore
             )
-
+        case .readiness:
             ReadinessCardView(
                 summary: vitalsStore.readiness,
                 isAuthorized: isAuthorized,
                 isLoading: vitalsStore.isLoading
             )
-
+        case .energy:
             EnergyCardView(
                 summary: vitalsStore.energy,
                 isAuthorized: isAuthorized,
-                isLoading: vitalsStore.isLoading
+                isLoading: vitalsStore.isLoading,
+                vitalsStore: vitalsStore,
+                healthStore: healthStore
             )
-
+        case .cardioFitness:
             CardioFitnessCardView(
                 summary: vitalsStore.cardioFitness,
                 isAuthorized: isAuthorized,
-                isLoading: vitalsStore.isLoading
+                isLoading: vitalsStore.isLoading,
+                vitalsStore: vitalsStore,
+                healthStore: healthStore
             )
-
+        case .gaitBiomechanics:
             GaitBiomechanicsCardView(
                 summary: vitalsStore.gait,
                 isAuthorized: isAuthorized,
-                isLoading: vitalsStore.isLoading
+                isLoading: vitalsStore.isLoading,
+                vitalsStore: vitalsStore,
+                healthStore: healthStore
             )
+        case .serverConnection, .syncHistory:
+            EmptyView()
         }
     }
 }

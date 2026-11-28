@@ -79,3 +79,33 @@ test('a small body that expands past the guard is refused', async () => {
     await small.stop();
   }
 });
+
+test('unauthenticated gzip payloads are rejected with 401 on onRequest BEFORE gunzip runs', async () => {
+  const { request: rawRequest } = require('./helpers');
+  const small = await startServer({ limits: { maxDecompressedBytes: 1024 } });
+  try {
+    // Payload expands to ~100 KB (> 1 KB maxDecompressedBytes), so if gunzip ran before
+    // authentication, the server would return 400 instead of 401/403!
+    const bomb = zlib.gzipSync(Buffer.alloc(100 * 1024, 0x61));
+
+    const missingAuth = await rawRequest(small.port, '/api/v1/health-sync/post', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Content-Encoding': 'gzip' },
+      body: bomb,
+    });
+    assert.strictEqual(missingAuth.status, 401, 'unauthenticated request rejected before gunzip');
+
+    const invalidAuth = await rawRequest(small.port, '/api/v1/health-sync/post', {
+      method: 'POST',
+      headers: {
+        Authorization: 'Bearer wrong-key',
+        'Content-Type': 'application/json',
+        'Content-Encoding': 'gzip',
+      },
+      body: bomb,
+    });
+    assert.strictEqual(invalidAuth.status, 403, 'wrong API key rejected before gunzip');
+  } finally {
+    await small.stop();
+  }
+});

@@ -28,6 +28,7 @@ async function byDay(dd, off, from, to) {
      seven days, and without the pad the first days of every range would be
      averaged over a short window and disagree with the scripts' `weight_avg7`. */
   const fetchFrom = time.addDays(from, -6);
+  const [rawLo, rawHi] = time.sargableUtcBounds(fetchFrom, to);
   /* ROW_NUMBER needs SQLite >= 3.25; the bundled driver is far newer. */
   const rows = await body.all(
     dd,
@@ -42,10 +43,11 @@ async function byDay(dd, off, from, to) {
                ) AS rn
           FROM health_metrics
          WHERE data_type = '${TYPE}'
+           AND start_date >= ? AND start_date <= ?
            AND date(start_date, ${mod}) BETWEEN ? AND ?
      ) WHERE rn = 1
      ORDER BY d`,
-    [fetchFrom, to],
+    [rawLo, rawHi, fetchFrom, to],
   );
   const map = new Map();
   for (const r of rows) {

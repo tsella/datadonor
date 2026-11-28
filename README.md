@@ -10,7 +10,7 @@
   <a href="https://github.com/tsella/datadonor/actions/workflows/ci.yml">
     <img src="https://img.shields.io/github/actions/workflow/status/tsella/datadonor/ci.yml?branch=main&style=flat-square&logo=githubactions&logoColor=white&label=CI" alt="CI Status" />
   </a>
-  <img src="https://img.shields.io/badge/iOS_App-v1.7-0A9F91?style=flat-square&logo=apple&logoColor=white" alt="iOS App v1.7" />
+  <img src="https://img.shields.io/badge/iOS_App-v1.8-0A9F91?style=flat-square&logo=apple&logoColor=white" alt="iOS App v1.8" />
   <img src="https://img.shields.io/badge/iOS-17.0+-1C1C1E?style=flat-square&logo=ios&logoColor=white" alt="iOS 17.0+" />
   <a href="LICENSE">
     <img src="https://img.shields.io/github/license/tsella/datadonor?style=flat-square&color=4E5C9E" alt="MIT License" />
@@ -63,7 +63,7 @@ It pairs a native **SwiftUI iOS app** with a lightweight **local Fastify + SQLit
 
 ## On-Device Vitals Dashboard
 
-DataDonor isn't just a headless uploader — the iOS client (`v1.7`) ships with a fast, offline-first biometric dashboard powered by **Swift Charts**, **off-MainActor aggregation**, and **device-lock encrypted snapshot caching** (`NSFileProtectionComplete`):
+DataDonor isn't just a headless uploader — the iOS client (`v1.8`) ships with a fast, offline-first biometric dashboard powered by **Swift Charts**, **off-MainActor aggregation**, and **device-lock encrypted snapshot caching** (`NSFileProtectionComplete`):
 
 <p align="center">
   <picture>
@@ -92,7 +92,7 @@ DataDonor isn't just a headless uploader — the iOS client (`v1.7`) ships with 
 flowchart LR
     AW["Apple Watch / iPhone"] --> HK["Apple HealthKit<br/>(57+ Data Types)"]
     HK --> IOS["DataDonor iOS App<br/>(SwiftUI + Swift Charts)<br/>• Encrypted Vitals Cache<br/>• 4-Path Background Sync<br/>• mDNS + TLS Cert Pinning"]
-    IOS -- "Gzipped HTTPS JSON<br/>X-API-Key + Pinned TLS" --> SRV["Fastify Ingest Server<br/>(server/)<br/>• Idempotent Upserts<br/>• Checkpoint Reconciliation<br/>• Bonjour (_datadonor._tcp)"]
+    IOS -- "Gzipped HTTPS JSON<br/>Bearer API Key + Pinned TLS" --> SRV["Fastify Ingest Server<br/>(server/)<br/>• Idempotent Upserts<br/>• Checkpoint Reconciliation<br/>• Bonjour (_datadonor._tcp)"]
     SRV --> DB[("SQLite Archive<br/>(Local Disk)")]
     DB -- "OPEN_READONLY" --> DASH["Read-Only Web Dashboard<br/>(dashboard/)"]
     DB -- "SQL / Pandas / LLMs" --> LAB["Python, Jupyter,<br/>Grafana & Local AI"]
@@ -213,13 +213,13 @@ Incoming batches appear in `server/logs/datadonor-*.log` as `Ingested N new metr
 All three components ship with self-contained automated test suites:
 
 ```bash
-# Server: 26 tests (auth, ingest validation & idempotency, gzip limits, stats rollups, config perms)
+# Server: 30 tests (pre-gunzip auth, ingest schema & idempotency, gzip limits, stats rollups, file perms)
 cd server && npm test
 
-# Dashboard: 15 read-only unit tests (XSS/static security, caching, timezone/offset & workout dedupe)
+# Dashboard: 20 read-only unit tests (XSS/CSP/auth security, missing-DB resilience, TZ & chart math)
 cd dashboard && npm test
 
-# iOS Client: 45 state-machine, cache, sync & vitals regression tests (macOS + Xcode)
+# iOS Client: 57 state-machine, cache, sync, security & vitals regression tests (macOS + Xcode)
 xcodebuild test -project client/DataDonor.xcodeproj -scheme DataDonor \
   -destination 'platform=iOS Simulator,name=iPhone 17 Pro' CODE_SIGNING_ALLOWED=NO
 ```

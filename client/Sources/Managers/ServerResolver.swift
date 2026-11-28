@@ -1,5 +1,6 @@
 import Foundation
 import Security
+import UIKit
 
 /// Single source of truth for "which server should we talk to?" and server credentials.
 ///
@@ -10,11 +11,92 @@ import Security
 /// server and fails every request with an opaque error.
 enum ServerResolver {
 
-    // MARK: - API Key (Keychain-backed with UserDefaults migration)
+    // MARK: - API Key & Stable Device ID (Keychain-backed)
 
     private static let keychainService = "la.tsel.datadonor"
     private static let keychainAccount = "apiKey"
+    private static let deviceIdKeychainAccount = "deviceId"
     private static let legacyApiKeyDefaultsKey = "apiKey"
+    private static let deviceIdCacheLock = NSLock()
+    private nonisolated(unsafe) static var cachedDeviceId: String?
+
+    /// Returns a stable device identifier persisted in the Keychain so app deletion and
+    /// reinstall keep the same `device_id` on the server (preserving `WHERE device_id = ?`
+    /// deletion and checkpoint isolation across reinstalls).
+    static func loadOrCreateDeviceId() -> String {
+        deviceIdCacheLock.lock()
+        if let existing = cachedDeviceId, !existing.isEmpty {
+            deviceIdCacheLock.unlock()
+            return existing
+        }
+        deviceIdCacheLock.unlock()
+
+        let resolved = loadOrCreateDeviceId(
+            copyMatching: { SecItemCopyMatching($0, $1) },
+            addItem: { SecItemAdd($0, nil) },
+            fallbackGenerator: {
+                if Thread.isMainThread {
+                    let vendor = MainActor.assumeIsolated {
+                        UIDevice.current.identifierForVendor?.uuidString
+                    }
+                    if let vendor, !vendor.isEmpty {
+                        return vendor
+                    }
+                }
+                return UUID().uuidString
+            }
+        )
+
+        deviceIdCacheLock.lock()
+        cachedDeviceId = resolved
+        deviceIdCacheLock.unlock()
+        return resolved
+    }
+
+    internal static func loadOrCreateDeviceId(
+        copyMatching: (CFDictionary, UnsafeMutablePointer<CFTypeRef?>?) -> OSStatus,
+        addItem: (CFDictionary) -> OSStatus,
+        fallbackGenerator: () -> String
+    ) -> String {
+        let readQuery: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: keychainService,
+            kSecAttrAccount as String: deviceIdKeychainAccount,
+            kSecReturnData as String: true,
+            kSecMatchLimit as String: kSecMatchLimitOne
+        ]
+        var item: CFTypeRef?
+        let status = copyMatching(readQuery as CFDictionary, &item)
+        if status == errSecSuccess,
+           let data = item as? Data,
+           let stored = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !stored.isEmpty {
+            return stored
+        }
+
+        let candidate = fallbackGenerator().trimmingCharacters(in: .whitespacesAndNewlines)
+        let generated = candidate.isEmpty ? UUID().uuidString : candidate
+        if let data = generated.data(using: .utf8) {
+            let addQuery: [String: Any] = [
+                kSecClass as String: kSecClassGenericPassword,
+                kSecAttrService as String: keychainService,
+                kSecAttrAccount as String: deviceIdKeychainAccount,
+                kSecValueData as String: data,
+                kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+            ]
+            let addStatus = addItem(addQuery as CFDictionary)
+            if addStatus == errSecDuplicateItem {
+                var retryItem: CFTypeRef?
+                if copyMatching(readQuery as CFDictionary, &retryItem) == errSecSuccess,
+                   let retryData = retryItem as? Data,
+                   let retryStored = String(data: retryData, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                   !retryStored.isEmpty {
+                    return retryStored
+                }
+            }
+        }
+        return generated
+    }
 
     /// Reads the API key from the Keychain, migrating any legacy plaintext value from
     /// `UserDefaults` on first access. Uses `kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`
@@ -110,13 +192,14 @@ enum ServerResolver {
 
     // MARK: - URL Resolution
 
-    /// Parses a user-entered override, rejecting anything that isn't a usable absolute URL.
+    /// Parses a user-entered override, rejecting anything that isn't an `https://` URL with a non-empty host.
+    /// Cleartext `http://` is never accepted so Bearer API keys and HealthKit payloads cannot travel unencrypted.
     static func parseOverride(_ raw: String) -> URL? {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty,
               let url = URL(string: trimmed),
               let scheme = url.scheme?.lowercased(),
-              scheme == "https" || scheme == "http",
+              scheme == "https",
               let host = url.host,
               !host.isEmpty else {
             return nil

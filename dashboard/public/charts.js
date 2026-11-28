@@ -3,20 +3,8 @@
  * Canvas charts. Every chart is drawn from a spec the server supplied — this
  * file never decides what a number means, only how to draw it.
  *
- * Spec:
- *   {
- *     type: 'line' | 'bar' | 'stacked',
- *     labels: ['2026-10-01', ...],
- *     series: [{ name, unit, values: [..|null], axis: 'left'|'right',
- *                kind: 'line'|'bar', color }],
- *     thresholds: [{ value, label, color }],
- *     provisional: [bool, ...],
- *     unitLeft, unitRight
- *   }
- *
  * Null values are GAPS: the line breaks, the bar is absent, the tooltip says
- * "no data". Nothing is interpolated across a missing day, because a smooth
- * line through a hole is a fabricated measurement.
+ * "—". Nothing is interpolated across a missing day.
  */
 (function () {
   const PASTEL = {
@@ -25,6 +13,32 @@
     ink: '#334155', dim: '#94a3b8', prov: '#fdf3d7',
   };
   const AXIS_R = '#b48ad6';
+
+  function themePalette() {
+    const isDark = Boolean(
+      typeof window !== 'undefined' &&
+      window.matchMedia &&
+      window.matchMedia('(prefers-color-scheme: dark)').matches
+    );
+    if (isDark) {
+      return {
+        bg: '#111827',
+        grid: '#1f2937',
+        zero: '#475569',
+        dim: '#94a3b8',
+        prov: 'rgba(245, 158, 11, 0.14)',
+        chipBg: 'rgba(17, 24, 39, 0.88)',
+      };
+    }
+    return {
+      bg: '#ffffff',
+      grid: PASTEL.grid,
+      zero: '#cbd5e1',
+      dim: PASTEL.dim,
+      prov: PASTEL.prov,
+      chipBg: 'rgba(255, 255, 255, 0.86)',
+    };
+  }
 
   function setup(canvas) {
     const dpr = window.devicePixelRatio || 1;
@@ -91,10 +105,13 @@
   }
 
   /**
-   * Draw a spec onto a canvas and remember the geometry so pointer handlers can
-   * hit-test it. Returns the state.
+   * Draw a spec onto a canvas and remember both the spec and geometry so
+   * pointer handlers can hit-test and resize/theme changes can redraw locally
+   * without re-querying `/api/series`.
    */
   function render(canvas, spec) {
+    canvas._spec = spec;
+    const theme = themePalette();
     const { ctx, W, H } = setup(canvas);
     const pad = { l: 52, r: 52, t: 14, b: 34 };
     const sw = W - pad.l - pad.r;
@@ -107,7 +124,7 @@
       values: s.values || [],
     }));
     if (!labels.length) {
-      ctx.fillStyle = PASTEL.dim;
+      ctx.fillStyle = theme.dim;
       ctx.font = '13px Inter, system-ui, sans-serif';
       ctx.textAlign = 'center';
       ctx.fillText('no data in this range', W / 2, H / 2);
@@ -116,8 +133,6 @@
     }
 
     const stk = spec.type === 'stacked' ? stackedTotals(series, labels) : null;
-    /* Include any left-axis line series in the scale even when bars are
-       stacked: the target lines sit above the stack and would be clipped. */
     const leftSeries = stk
       ? [{ values: stk, axis: 'left' }, ...series.filter((s) => s.kind === 'line' && s.axis === 'left')]
       : series;
@@ -132,12 +147,12 @@
     const yLeft = (v) => pad.t + sh * (1 - (v - leftMin) / (leftMax - leftMin || 1));
     const yRight = (v) => pad.t + sh * (1 - (v - rightMin) / (rightMax - rightMin || 1));
 
-    ctx.fillStyle = '#ffffff';
+    ctx.fillStyle = theme.bg;
     ctx.fillRect(0, 0, W, H);
 
     /* Provisional days are shaded, so nothing reads as a settled number. */
     if (spec.provisional) {
-      ctx.fillStyle = PASTEL.prov;
+      ctx.fillStyle = theme.prov;
       spec.provisional.forEach((p, i) => {
         if (!p) return;
         const half = labels.length > 1 ? sw / (labels.length - 1) / 2 : sw / 2;
@@ -146,9 +161,9 @@
     }
 
     /* Grid + axes. */
-    ctx.strokeStyle = PASTEL.grid;
+    ctx.strokeStyle = theme.grid;
     ctx.lineWidth = 1;
-    ctx.fillStyle = PASTEL.dim;
+    ctx.fillStyle = theme.dim;
     ctx.font = '10px JetBrains Mono, monospace';
     for (let i = 0; i <= 4; i += 1) {
       const y = pad.t + (sh * i) / 4;
@@ -162,7 +177,7 @@
         ctx.textAlign = 'left';
         ctx.fillStyle = AXIS_R;
         ctx.fillText(fmt(rightMin + ((rightMax - rightMin) * (4 - i)) / 4, 0), W - pad.r + 6, y + 3);
-        ctx.fillStyle = PASTEL.dim;
+        ctx.fillStyle = theme.dim;
       }
     }
 
@@ -178,13 +193,11 @@
       ctx.moveTo(pad.l, y);
       ctx.lineTo(W - pad.r, y);
       ctx.stroke();
-      /* Label on a light chip: a threshold line crosses the bars, and plain
-         text disappears into them (the planned-deficit line sat behind a bar). */
       ctx.font = '10px JetBrains Mono, monospace';
       ctx.textAlign = 'left';
       const tw = ctx.measureText(t.label).width;
       ctx.setLineDash([]);
-      ctx.fillStyle = 'rgba(255,255,255,0.86)';
+      ctx.fillStyle = theme.chipBg;
       ctx.fillRect(pad.l + 2, y - 14, tw + 6, 12);
       ctx.fillStyle = t.color || '#5da58f';
       ctx.fillText(t.label, pad.l + 5, y - 4);
@@ -193,27 +206,23 @@
 
     /* Zero line, when the series crosses it. */
     if (leftMin < 0 && leftMax > 0) {
-      ctx.strokeStyle = '#cbd5e1';
+      ctx.strokeStyle = theme.zero;
       ctx.beginPath();
       ctx.moveTo(pad.l, yLeft(0));
       ctx.lineTo(W - pad.r, yLeft(0));
       ctx.stroke();
     }
 
-    /* Bars: grouped, or stacked in series order. */
+    /* Bars: grouped (respecting each series' left/right axis), or stacked in series order. */
     const barSeries = series.filter((s) => s.kind === 'bar');
     if (barSeries.length) {
       const slot = labels.length > 1 ? sw / (labels.length - 1) : sw;
       const groupW = Math.min(slot * 0.62, 26);
       const barW = groupW / barSeries.length;
+      const leftBase = leftMin < 0 && leftMax > 0 ? yLeft(0) : pad.t + sh;
+      const rightBase = rightMin < 0 && rightMax > 0 ? yRight(0) : pad.t + sh;
       labels.forEach((_, i) => {
         if (spec.type === 'stacked') {
-          /* Segments ACCUMULATE: each sits on the running total, so its own
-             value gives its height. Positioning each segment by its own value
-             (the earlier bug) put a small segment's top BELOW a larger one's
-             base, and the negative-height rect painted over the segment
-             underneath — which is how protein disappeared on days where fat
-             was small. Verified by sampling pixels in the bar column. */
           let cum = 0;
           barSeries.forEach((s) => {
             const v = s.values[i];
@@ -228,13 +237,12 @@
           });
           return;
         }
-        /* Grouped bars. Drawn from the zero line when the scale crosses it, so
-           a negative bar (a surplus day) hangs below rather than above. */
-        const base = leftMin < 0 && leftMax > 0 ? yLeft(0) : pad.t + sh;
         barSeries.forEach((s, si) => {
           const v = s.values[i];
           if (v === null || v === undefined || !Number.isFinite(v)) return;
-          const y = yLeft(v);
+          const useRight = s.axis === 'right' && Boolean(rb);
+          const y = useRight ? yRight(v) : yLeft(v);
+          const base = useRight ? rightBase : leftBase;
           const top = Math.min(y, base);
           const h = Math.max(1, Math.abs(base - y));
           ctx.fillStyle = s.color || PASTEL.line;
@@ -251,7 +259,6 @@
       const yFn = s.axis === 'right' ? yRight : yLeft;
       const color = s.color || (s.axis === 'right' ? AXIS_R : PASTEL.int);
       ctx.save();
-      /* Dashed = a reference (a target or ceiling); solid = measured. */
       if (s.dashed) ctx.setLineDash([7, 5]);
       ctx.strokeStyle = color;
       ctx.lineWidth = s.dashed ? 1.5 : 2;
@@ -259,7 +266,7 @@
       let pen = false;
       s.values.forEach((v, i) => {
         if (v === null || v === undefined || !Number.isFinite(v)) {
-          pen = false; /* gap stays a gap */
+          pen = false;
           return;
         }
         const x = xAt(i);
@@ -285,7 +292,7 @@
     }
 
     /* X labels: first, middle, last — enough to orient without crowding. */
-    ctx.fillStyle = PASTEL.dim;
+    ctx.fillStyle = theme.dim;
     ctx.font = '10px JetBrains Mono, monospace';
     ctx.textAlign = 'center';
     const marks = labels.length > 2 ? [0, Math.floor((labels.length - 1) / 2), labels.length - 1] : [0];
@@ -299,6 +306,12 @@
     };
     canvas._chart = state;
     return state;
+  }
+
+  function redraw(canvas) {
+    if (canvas && canvas._spec) {
+      render(canvas, canvas._spec);
+    }
   }
 
   /** Nearest label index for a pointer position. */
@@ -363,8 +376,12 @@
       if (Math.abs(end - dragStart) >= 2) {
         const lo = Math.min(dragStart, end);
         const hi = Math.max(dragStart, end);
+        /* Use bucket YYYY-MM-DD bounds (`fromDates` / `toDates`) when present so
+           drag-zooming in `week` grain never emits invalid `2026-Wxx` ISO dates. */
+        const fromDate = (st.spec && st.spec.fromDates && st.spec.fromDates[lo]) || st.labels[lo];
+        const toDate = (st.spec && st.spec.toDates && st.spec.toDates[hi]) || st.labels[hi];
         canvas.dispatchEvent(new CustomEvent('chart-zoom', {
-          detail: { from: st.labels[lo], to: st.labels[hi] },
+          detail: { from: fromDate, to: toDate },
           bubbles: true,
         }));
       }
@@ -372,5 +389,5 @@
     });
   }
 
-  window.Charts = { render, attach, PASTEL, fmt };
+  window.Charts = { render, redraw, attach, PASTEL, fmt };
 })();

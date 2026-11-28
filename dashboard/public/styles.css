@@ -1,8 +1,51 @@
 :root{
-  --bg:#f8fafc; --surface:#ffffff; --surface-2:#f1f5f9; --border:#e2e8f0;
-  --fg:#1e293b; --muted:#94a3b8; --accent:#60a5fa; --accent-soft:#dbeafe;
-  --ok:#34d399; --ok-soft:#d1fae5; --danger:#f87171; --danger-soft:#fee2e2;
-  --warn:#fbbf24; --warn-soft:#fef3c7; --purple:#b48ad6; --purple-soft:#f3ecfa;
+  color-scheme:light dark;
+  --bg-light:#f8fafc; --bg-dark:#0b1120;
+  --surface-light:#ffffff; --surface-dark:#111827;
+  --surface-2-light:#f1f5f9; --surface-2-dark:#1e293b;
+  --border-light:#e2e8f0; --border-dark:#293548;
+  --fg-light:#1e293b; --fg-dark:#f1f5f9;
+  --muted-light:#64748b; --muted-dark:#94a3b8;
+  --accent-light:#3b82f6; --accent-dark:#60a5fa;
+  --accent-soft-light:#dbeafe; --accent-soft-dark:rgba(96,165,250,0.16);
+  --warn-light:#fbbf24; --warn-dark:#f59e0b;
+  --warn-soft-light:#fef3c7; --warn-soft-dark:rgba(245,158,11,0.14);
+  --warn-fg-light:#8a5a06; --warn-fg-dark:#fcd34d;
+  --dim-light:#94a3b8; --dim-dark:#64748b;
+
+  --bg:var(--bg-light); --surface:var(--surface-light); --surface-2:var(--surface-2-light);
+  --border:var(--border-light); --fg:var(--fg-light); --muted:var(--muted-light);
+  --accent:var(--accent-light); --accent-soft:var(--accent-soft-light);
+  --warn:var(--warn-light); --warn-soft:var(--warn-soft-light); --warn-fg:var(--warn-fg-light);
+  --dim-foot:var(--dim-light);
+}
+
+/* Fallback for browsers without light-dark() or CSS nesting support */
+@media (prefers-color-scheme: dark){
+  :root{
+    --bg:var(--bg-dark); --surface:var(--surface-dark); --surface-2:var(--surface-2-dark);
+    --border:var(--border-dark); --fg:var(--fg-dark); --muted:var(--muted-dark);
+    --accent:var(--accent-dark); --accent-soft:var(--accent-soft-dark);
+    --warn:var(--warn-dark); --warn-soft:var(--warn-soft-dark); --warn-fg:var(--warn-fg-dark);
+    --dim-foot:var(--dim-dark);
+  }
+}
+
+@supports (color: light-dark(white, black)){
+  :root{
+    --bg:light-dark(var(--bg-light), var(--bg-dark));
+    --surface:light-dark(var(--surface-light), var(--surface-dark));
+    --surface-2:light-dark(var(--surface-2-light), var(--surface-2-dark));
+    --border:light-dark(var(--border-light), var(--border-dark));
+    --fg:light-dark(var(--fg-light), var(--fg-dark));
+    --muted:light-dark(var(--muted-light), var(--muted-dark));
+    --accent:light-dark(var(--accent-light), var(--accent-dark));
+    --accent-soft:light-dark(var(--accent-soft-light), var(--accent-soft-dark));
+    --warn:light-dark(var(--warn-light), var(--warn-dark));
+    --warn-soft:light-dark(var(--warn-soft-light), var(--warn-soft-dark));
+    --warn-fg:light-dark(var(--warn-fg-light), var(--warn-fg-dark));
+    --dim-foot:light-dark(var(--dim-light), var(--dim-dark));
+  }
 }
 *{box-sizing:border-box;margin:0;padding:0;font-family:'Inter',-apple-system,BlinkMacSystemFont,system-ui,sans-serif;}
 body{background:var(--bg);color:var(--fg);padding:22px;}
@@ -25,7 +68,7 @@ button:hover{border-color:var(--accent);background:var(--accent-soft);}
 button.apply{background:var(--accent-soft);border-color:var(--accent);font-weight:600;}
 
 /* Quality banner */
-.banner{background:var(--warn-soft);border:1px solid var(--warn);color:#8a5a06;
+.banner{background:var(--warn-soft);border:1px solid var(--warn);color:var(--warn-fg);
         border-radius:12px;padding:11px 15px;font-size:0.82rem;line-height:1.5;}
 .banner[hidden]{display:none;}
 
@@ -52,9 +95,9 @@ canvas{width:100%;height:230px;display:block;cursor:crosshair;}
 .legend i.br{width:10px;height:9px;border-top:none;background:var(--c);border-radius:2px;opacity:0.75;}
 
 /* Tooltip */
-.tip{position:absolute;pointer-events:none;background:rgba(30,41,59,0.94);color:#f8fafc;
+.tip{position:absolute;pointer-events:none;background:rgba(15,23,42,0.94);color:#f8fafc;
      font-family:'JetBrains Mono',monospace;font-size:0.72rem;line-height:1.5;
-     padding:7px 10px;border-radius:8px;z-index:5;max-width:220px;}
+     padding:7px 10px;border-radius:8px;z-index:5;max-width:220px;border:1px solid rgba(148,163,184,0.2);}
 .tip-date{color:#cbd5e1;margin-bottom:3px;}
 .tip b{color:#fff;}
 
@@ -68,4 +111,4 @@ canvas{width:100%;height:230px;display:block;cursor:crosshair;}
 
 .foot{display:flex;justify-content:space-between;gap:10px;font-family:'JetBrains Mono',monospace;
       font-size:0.72rem;color:var(--muted);flex-wrap:wrap;}
-.foot .dim{color:#c2cbd8;}
+.foot .dim{color:var(--dim-foot);}

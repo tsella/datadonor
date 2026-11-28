@@ -5,7 +5,6 @@ struct LogEntry: Identifiable, Sendable {
     let timestamp: String
     let level: LogLevel
     let message: String
-    let raw: String
 }
 
 struct LogViewer: View {
@@ -134,7 +133,7 @@ struct LogViewer: View {
     @MainActor
     private func loadLogs() async {
         guard !Task.isCancelled else { return }
-        let lines = await DataDonorLogger.shared.readAllLogs()
+        let lines = await DataDonorLogger.shared.readRecentLogs(maxLines: 5000)
         guard !Task.isCancelled else { return }
 
         let parseTask = Task.detached(priority: .userInitiated) {
@@ -155,8 +154,9 @@ struct LogViewer: View {
         parsed.reserveCapacity(lines.count)
         let brackets = CharacterSet(charactersIn: " [")
 
-        for (index, line) in lines.enumerated() {
-            if index & 0xFF == 0, Task.isCancelled {
+        // Iterate newest-first directly so we avoid allocating and reversing a second array.
+        for (offset, line) in lines.reversed().enumerated() {
+            if offset & 0xFF == 0, Task.isCancelled {
                 return []
             }
             if line.hasPrefix("[") {
@@ -169,13 +169,12 @@ struct LogViewer: View {
                     let msgStr = parts[2].trimmingCharacters(in: .whitespaces)
 
                     let level = LogLevel(rawValue: levelStr) ?? .info
-                    parsed.append(LogEntry(timestamp: timeStr, level: level, message: msgStr, raw: line))
+                    parsed.append(LogEntry(timestamp: timeStr, level: level, message: msgStr))
                 }
             }
         }
 
-        // Reverse to show newest logs at the top
-        return parsed.reversed()
+        return parsed
     }
     
     private func color(for level: LogLevel) -> Color {

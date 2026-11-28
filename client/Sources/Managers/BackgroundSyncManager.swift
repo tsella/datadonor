@@ -425,6 +425,13 @@ final class BackgroundSyncManager {
 
     // MARK: - HealthKit observers
 
+    internal static let observedQuantityIdentifiers: [HKQuantityTypeIdentifier] = [
+        .stepCount, .heartRate, .activeEnergyBurned, .restingHeartRate,
+        .bodyMass, .heartRateVariabilitySDNN, .oxygenSaturation, .respiratoryRate,
+        .dietaryEnergyConsumed, .dietaryWater, .bloodGlucose,
+        .bloodPressureSystolic, .bloodPressureDiastolic
+    ]
+
     /// Registers a multi-type `HKObserverQuery` and enables `.immediate` background delivery.
     ///
     /// MUST be called synchronously before `application(_:didFinishLaunchingWithOptions:)`
@@ -434,12 +441,7 @@ final class BackgroundSyncManager {
 
         var observedTypes: [HKSampleType] = []
 
-        let quantityIdentifiers: [HKQuantityTypeIdentifier] = [
-            .stepCount, .heartRate, .activeEnergyBurned, .restingHeartRate,
-            .bodyMass, .heartRateVariabilitySDNN, .oxygenSaturation, .respiratoryRate,
-            .dietaryEnergyConsumed, .dietaryWater, .bloodGlucose, .bloodPressureSystolic
-        ]
-        for identifier in quantityIdentifiers {
+        for identifier in Self.observedQuantityIdentifiers {
             if let type = HKObjectType.quantityType(forIdentifier: identifier) {
                 observedTypes.append(type)
             }

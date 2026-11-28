@@ -15,6 +15,25 @@ struct HeartRateWorkoutWindow: Identifiable, Equatable, Sendable, Codable {
     let symbolName: String
     let durationMinutes: Int
     let activeKilocalories: Int?
+    let isWatchSource: Bool
+
+    init(
+        start: Date,
+        end: Date,
+        activityName: String,
+        symbolName: String,
+        durationMinutes: Int,
+        activeKilocalories: Int?,
+        isWatchSource: Bool = false
+    ) {
+        self.start = start
+        self.end = end
+        self.activityName = activityName
+        self.symbolName = symbolName
+        self.durationMinutes = durationMinutes
+        self.activeKilocalories = activeKilocalories
+        self.isWatchSource = isWatchSource
+    }
 
     var midpoint: Date {
         start.addingTimeInterval(end.timeIntervalSince(start) / 2.0)
@@ -130,7 +149,41 @@ struct HeartRate24hSummary: Equatable, Sendable, Codable {
     }
 
     var totalActivitySeconds: TimeInterval {
-        workouts.reduce(0) { $0 + max(0, $1.end.timeIntervalSince($1.start)) }
+        Sleep24hSummary.mergeIntervals(workouts.map { ($0.start, $0.end) })
+            .reduce(0) { $0 + max(0, $1.1.timeIntervalSince($1.0)) }
+    }
+
+    private static func workoutsRepresentSameSession(
+        _ lhs: HeartRateWorkoutWindow,
+        _ rhs: HeartRateWorkoutWindow
+    ) -> Bool {
+        let overlapStart = max(lhs.start, rhs.start)
+        let overlapEnd = min(lhs.end, rhs.end)
+        let overlap = overlapEnd.timeIntervalSince(overlapStart)
+        guard overlap > 0 else { return false }
+        let shorter = min(
+            max(1, lhs.end.timeIntervalSince(lhs.start)),
+            max(1, rhs.end.timeIntervalSince(rhs.start))
+        )
+        return overlap >= 0.5 * shorter
+    }
+
+    private static func prefersWorkout(
+        _ candidate: HeartRateWorkoutWindow,
+        over existing: HeartRateWorkoutWindow
+    ) -> Bool {
+        if candidate.isWatchSource != existing.isWatchSource {
+            return candidate.isWatchSource
+        }
+        if (candidate.activeKilocalories != nil) != (existing.activeKilocalories != nil) {
+            return candidate.activeKilocalories != nil
+        }
+        let candKcal = candidate.activeKilocalories ?? -1
+        let existKcal = existing.activeKilocalories ?? -1
+        if candKcal != existKcal {
+            return candKcal > existKcal
+        }
+        return candidate.end.timeIntervalSince(candidate.start) > existing.end.timeIntervalSince(existing.start)
     }
 
     func nearestBucket(to date: Date, maxDistance: TimeInterval = 45 * 60) -> HeartRateBucket? {
@@ -173,30 +226,38 @@ struct HeartRate24hSummary: Equatable, Sendable, Codable {
             .filter { $0.bpm.isFinite && $0.bpm > 0 && $0.date >= windowStart && $0.date <= windowEnd }
             .sorted { $0.date < $1.date }
 
-        // Clip workouts to the 24h window and deduplicate identical multi-writer entries
-        // (e.g. Apple Watch + Strava writing the same interval), preferring richer kcal data.
-        var dedupedWorkouts: [String: HeartRateWorkoutWindow] = [:]
+        // Clip workouts to the 24h window and deduplicate overlapping multi-writer sessions
+        // (e.g. Apple Watch + Strava + Peloton writing the same workout with ±1–10s jitter
+        // or differing activity labels), preferring Apple Watch first-party data, then kcal.
+        var clippedCandidates: [HeartRateWorkoutWindow] = []
+        clippedCandidates.reserveCapacity(workouts.count)
         for workout in workouts {
             let s = max(workout.start, windowStart)
             let e = min(workout.end, windowEnd)
             guard e.timeIntervalSince(s) >= 60 else { continue }
-            let clipped = HeartRateWorkoutWindow(
+            clippedCandidates.append(HeartRateWorkoutWindow(
                 start: s,
                 end: e,
                 activityName: workout.activityName,
                 symbolName: workout.symbolName,
                 durationMinutes: workout.durationMinutes,
-                activeKilocalories: workout.activeKilocalories
-            )
-            if let existing = dedupedWorkouts[clipped.id] {
-                if (clipped.activeKilocalories ?? -1) > (existing.activeKilocalories ?? -1) {
-                    dedupedWorkouts[clipped.id] = clipped
+                activeKilocalories: workout.activeKilocalories,
+                isWatchSource: workout.isWatchSource
+            ))
+        }
+        clippedCandidates.sort { $0.start < $1.start }
+
+        var clippedWorkouts: [HeartRateWorkoutWindow] = []
+        for candidate in clippedCandidates {
+            if let matchIdx = clippedWorkouts.firstIndex(where: { workoutsRepresentSameSession($0, candidate) }) {
+                if prefersWorkout(candidate, over: clippedWorkouts[matchIdx]) {
+                    clippedWorkouts[matchIdx] = candidate
                 }
             } else {
-                dedupedWorkouts[clipped.id] = clipped
+                clippedWorkouts.append(candidate)
             }
         }
-        let clippedWorkouts = dedupedWorkouts.values.sorted { $0.start < $1.start }
+        clippedWorkouts.sort { $0.start < $1.start }
 
         let clippedSleep: [HeartRateSleepWindow] = sleepWindows.compactMap { sleep in
             let s = max(sleep.start, windowStart)
@@ -289,11 +350,37 @@ struct HeartRateCardView: View {
     let summary: HeartRate24hSummary?
     let isAuthorized: Bool
     let isLoading: Bool
+    var vitalsStore: HealthVitalsStore? = nil
+    var healthStore: HKHealthStore? = nil
 
     @AppStorage("cardCollapsed_heartRate") private var isCollapsed = false
     @State private var selectedBucket: HeartRateBucket?
+    @State private var scale: ChartTimeScale = .day
+    @State private var periodOffset: Int = 0
+    @State private var comparisonMode: PeriodComparisonMode = .off
+    @State private var explorerSummary: HealthVitalsStore.HeartRatePeriodComparisonSummary?
+    @State private var isExplorerLoading = false
+    @State private var selectedExplorerPoint: TimeSeriesBucketPoint?
+
+    private var isDefaultWindow: Bool {
+        scale == .day && periodOffset == 0 && comparisonMode == .off
+    }
+
+    private var resolvedWindow: ResolvedPeriodWindow {
+        ResolvedPeriodWindow.resolve(
+            scale: scale,
+            periodOffset: periodOffset,
+            comparison: comparisonMode
+        )
+    }
+
+    private var queryTaskKey: String {
+        "\(scale.rawValue)|\(periodOffset)|\(comparisonMode.rawValue)|\(isAuthorized)"
+    }
 
     var body: some View {
+        let window = explorerSummary?.heartRate.window ?? resolvedWindow
+
         CollapsibleCard(isCollapsed: $isCollapsed, accessibilityTitle: "Heart Rate") {
             VStack(alignment: .leading, spacing: 5) {
                 HStack(spacing: 7) {
@@ -305,10 +392,11 @@ struct HeartRateCardView: View {
                         .foregroundColor(.primary)
                 }
 
-                Text(subtitleText)
+                Text(subtitleText(window: window))
                     .font(.caption)
                     .foregroundColor(.secondary)
                     .monospacedDigit()
+                    .lineLimit(1)
             }
         } headerTrailing: {
             if let readout = headerReadout {
@@ -327,7 +415,7 @@ struct HeartRateCardView: View {
             }
         } content: {
             if !isAuthorized {
-                Text("Grant Health access to view your last 24 hours of heart rate, RHR, and HRV.")
+                Text("Grant Health access to view your heart rate, RHR, and HRV trends.")
                     .font(.subheadline)
                     .foregroundColor(.secondary)
                     .padding(.vertical, 8)
@@ -337,49 +425,103 @@ struct HeartRateCardView: View {
                         title: "RHR",
                         icon: "heart.text.square.fill",
                         tint: AppTheme.Colors.slateTeal,
-                        value: summary?.restingHeartRateBPM.map { "\(Int($0.rounded()))" } ?? "—",
-                        unit: summary?.restingHeartRateBPM != nil ? "bpm" : "",
-                        caption: "Resting"
+                        value: displayedRHR.map { "\(Int($0.rounded()))" } ?? "—",
+                        unit: displayedRHR != nil ? "bpm" : "",
+                        caption: isDefaultWindow ? "Resting" : "\(window.primaryShortLabel) avg"
                     )
 
                     MetricIndicatorTile(
                         title: "HRV",
                         icon: "waveform.path.ecg",
                         tint: AppTheme.Colors.emerald,
-                        value: summary?.hrvMilliseconds.map { "\(Int($0.rounded()))" } ?? "—",
-                        unit: summary?.hrvMilliseconds != nil ? "ms" : "",
-                        caption: (summary?.hrvIs24hAverage ?? true) ? "24h avg" : "Latest"
+                        value: displayedHRV.map { "\(Int($0.rounded()))" } ?? "—",
+                        unit: displayedHRV != nil ? "ms" : "",
+                        caption: isDefaultWindow
+                            ? ((summary?.hrvIs24hAverage ?? true) ? "24h avg" : "Latest")
+                            : "\(window.primaryShortLabel) avg"
                     )
                 }
 
-                if let summary, !summary.buckets.isEmpty {
-                    heartRateChart(summary)
-                        .frame(height: 205)
+                PeriodComparisonBar(
+                    scale: $scale,
+                    periodOffset: $periodOffset,
+                    comparisonMode: $comparisonMode,
+                    window: window,
+                    accent: AppTheme.Colors.coral,
+                    deltaBadgeText: explorerDeltaText(window: window),
+                    deltaBadgeColor: explorerDeltaColor
+                )
 
-                    if !summary.sleepWindows.isEmpty || !summary.workouts.isEmpty {
-                        eventSummaryStrip(summary)
+                if isDefaultWindow {
+                    if let summary, !summary.buckets.isEmpty {
+                        heartRateChart(summary)
+                            .frame(height: 205)
+
+                        if !summary.sleepWindows.isEmpty || !summary.workouts.isEmpty {
+                            eventSummaryStrip(summary)
+                        }
+
+                        HStack(spacing: 10) {
+                            legendChip(color: AppTheme.Colors.coral, label: "HR", isDashed: false)
+                            if summary.restingHeartRateBPM != nil {
+                                legendChip(color: AppTheme.Colors.slateTeal, label: "RHR", isDashed: true)
+                            }
+                            if !summary.sleepWindows.isEmpty {
+                                legendChip(color: AppTheme.Colors.sleepDeep, label: "Sleep", isDashed: false)
+                            }
+                            if !summary.workouts.isEmpty {
+                                legendChip(color: AppTheme.Colors.ochre, label: "Activity", isDashed: false)
+                            }
+                            Spacer(minLength: 4)
+                            Text(selectedBucket == nil ? "Hold & drag" : selectedSampleCountLabel)
+                                .font(.caption2)
+                                .foregroundColor(.secondary.opacity(0.85))
+                                .monospacedDigit()
+                                .lineLimit(1)
+                        }
+                        .padding(.top, 2)
+                    } else if isLoading {
+                        HStack {
+                            Spacer()
+                            ProgressView()
+                                .padding(.vertical, 52)
+                            Spacer()
+                        }
+                    } else {
+                        Text("No heart rate samples recorded in the last 24 hours.")
+                            .font(.subheadline)
+                            .foregroundColor(.secondary)
+                            .frame(maxWidth: .infinity, alignment: .center)
+                            .padding(.vertical, 40)
                     }
+                } else if let hrSummary = explorerSummary?.heartRate, !hrSummary.isEmpty {
+                    MultiScaleComparisonLineChart(
+                        summary: hrSummary,
+                        seriesTitle: "Heart Rate",
+                        accent: AppTheme.Colors.coral,
+                        showMinMaxRangeBars: true,
+                        formatValue: { "\(Int($0.rounded()))" },
+                        formatAxisValue: { "\(Int($0.rounded()))" },
+                        selectedPoint: $selectedExplorerPoint
+                    )
+                    .frame(height: 200)
 
                     HStack(spacing: 10) {
-                        legendChip(color: AppTheme.Colors.coral, label: "HR", isDashed: false)
-                        if summary.restingHeartRateBPM != nil {
-                            legendChip(color: AppTheme.Colors.slateTeal, label: "RHR", isDashed: true)
-                        }
-                        if !summary.sleepWindows.isEmpty {
-                            legendChip(color: AppTheme.Colors.sleepDeep, label: "Sleep", isDashed: false)
-                        }
-                        if !summary.workouts.isEmpty {
-                            legendChip(color: AppTheme.Colors.ochre, label: "Activity", isDashed: false)
+                        legendChip(color: AppTheme.Colors.coral, label: "\(window.primaryShortLabel) avg & range", isDashed: false)
+                        if window.hasComparison, let compShort = window.comparisonShortLabel {
+                            legendChip(color: AppTheme.Colors.slateTeal, label: "vs \(compShort)", isDashed: true)
+                        } else if let avg = hrSummary.primaryAverage {
+                            legendChip(color: AppTheme.Colors.slateTeal, label: "Avg \(Int(avg.rounded())) bpm", isDashed: true)
                         }
                         Spacer(minLength: 4)
-                        Text(selectedBucket == nil ? "Hold & drag" : selectedSampleCountLabel)
+                        Text(explorerFooterLabel(hrSummary: hrSummary, window: window))
                             .font(.caption2)
                             .foregroundColor(.secondary.opacity(0.85))
                             .monospacedDigit()
                             .lineLimit(1)
                     }
                     .padding(.top, 2)
-                } else if isLoading {
+                } else if isExplorerLoading || isLoading {
                     HStack {
                         Spacer()
                         ProgressView()
@@ -387,41 +529,136 @@ struct HeartRateCardView: View {
                         Spacer()
                     }
                 } else {
-                    Text("No heart rate samples recorded in the last 24 hours.")
+                    Text("No heart rate samples recorded in \(window.primaryLabel.lowercased()).")
                         .font(.subheadline)
                         .foregroundColor(.secondary)
+                        .multilineTextAlignment(.center)
                         .frame(maxWidth: .infinity, alignment: .center)
                         .padding(.vertical, 40)
                 }
             }
         }
+        .onChange(of: queryTaskKey) {
+            selectedBucket = nil
+            selectedExplorerPoint = nil
+        }
+        .task(id: queryTaskKey) {
+            guard isAuthorized, !isDefaultWindow,
+                  let vitalsStore, let healthStore else {
+                explorerSummary = nil
+                isExplorerLoading = false
+                return
+            }
+            isExplorerLoading = true
+            let win = resolvedWindow
+            let loaded = await vitalsStore.loadHeartRateComparison(
+                healthStore: healthStore,
+                window: win
+            )
+            guard !Task.isCancelled else { return }
+            withAnimation(AppTheme.Animations.chartUpdate) {
+                explorerSummary = loaded
+                isExplorerLoading = false
+            }
+        }
+    }
+
+    private var displayedRHR: Double? {
+        isDefaultWindow ? summary?.restingHeartRateBPM : explorerSummary?.restingHeartRateAverage
+    }
+
+    private var displayedHRV: Double? {
+        isDefaultWindow ? summary?.hrvMilliseconds : explorerSummary?.hrvAverage
     }
 
     private var headerReadout: String? {
-        if let bucket = selectedBucket {
-            return "\(Int(bucket.avgBPM.rounded()))"
+        if isDefaultWindow {
+            if let bucket = selectedBucket {
+                return "\(Int(bucket.avgBPM.rounded()))"
+            }
+            return summary?.latestBPM.map { "\(Int($0.rounded()))" }
         }
-        return summary?.latestBPM.map { "\(Int($0.rounded()))" }
+        if let pt = selectedExplorerPoint {
+            return "\(Int(pt.value.rounded()))"
+        }
+        return explorerSummary?.heartRate.primaryAverage.map { "\(Int($0.rounded()))" }
     }
 
-    private var subtitleText: String {
-        if let bucket = selectedBucket {
-            let time = bucket.date.formatted(date: .omitted, time: .shortened)
-            let lo = Int(bucket.minBPM.rounded())
-            let hi = Int(bucket.maxBPM.rounded())
-            let bpmRange = lo == hi ? "\(lo) bpm" : "\(lo)–\(hi) bpm"
-            if let workout = summary?.workout(at: bucket.date) {
-                return "\(time) · \(workout.activityName) · \(bpmRange)"
-            }
-            if summary?.sleepWindow(at: bucket.date) != nil {
-                return "\(time) · Sleep · \(bpmRange)"
-            }
-            return "\(time) · \(bpmRange)"
+    private func explorerDeltaText(window: ResolvedPeriodWindow) -> String? {
+        guard !isDefaultWindow, let delta = explorerSummary?.heartRate.delta else { return nil }
+        let r = Int(delta.rounded())
+        let formatted = "\(r > 0 ? "+" : "")\(r) bpm"
+        if window.hasComparison, let compShort = window.comparisonShortLabel {
+            return "\(formatted) vs \(compShort)"
         }
-        if let minBPM = summary?.minBPM, let maxBPM = summary?.maxBPM {
-            return "\(Int(minBPM.rounded()))–\(Int(maxBPM.rounded())) bpm · Last 24h"
+        return formatted
+    }
+
+    private var explorerDeltaColor: Color {
+        guard !isDefaultWindow, let delta = explorerSummary?.heartRate.delta else { return .secondary }
+        if abs(delta) < 1.0 { return .secondary }
+        return delta < 0 ? AppTheme.Colors.emerald : AppTheme.Colors.coral
+    }
+
+    private func explorerFooterLabel(
+        hrSummary: ComparisonMetricSummary,
+        window: ResolvedPeriodWindow
+    ) -> String {
+        guard let pt = selectedExplorerPoint else { return "Hold & drag" }
+        let tol: TimeInterval = window.scale == .day ? 90 * 60 : (window.scale == .year ? 20 * 86_400 : 18 * 3600)
+        if window.hasComparison,
+           let comp = hrSummary.nearestComparison(to: pt.date, maxDistance: tol) {
+            let cDate = MultiScaleComparisonLineChart.formatPointDate(comp.originalDate, scale: window.scale)
+            return "\(cDate): \(Int(comp.value.rounded())) bpm"
         }
-        return "Last 24 hours"
+        if let lo = pt.minValue, let hi = pt.maxValue {
+            return "\(Int(lo.rounded()))–\(Int(hi.rounded())) bpm"
+        }
+        return "Avg \(Int(pt.value.rounded())) bpm"
+    }
+
+    private func subtitleText(window: ResolvedPeriodWindow) -> String {
+        if isDefaultWindow {
+            if let bucket = selectedBucket {
+                let time = bucket.date.formatted(date: .omitted, time: .shortened)
+                let lo = Int(bucket.minBPM.rounded())
+                let hi = Int(bucket.maxBPM.rounded())
+                let bpmRange = lo == hi ? "\(lo) bpm" : "\(lo)–\(hi) bpm"
+                if let workout = summary?.workout(at: bucket.date) {
+                    return "\(time) · \(workout.activityName) · \(bpmRange)"
+                }
+                if summary?.sleepWindow(at: bucket.date) != nil {
+                    return "\(time) · Sleep · \(bpmRange)"
+                }
+                return "\(time) · \(bpmRange)"
+            }
+            if let minBPM = summary?.minBPM, let maxBPM = summary?.maxBPM {
+                return "\(Int(minBPM.rounded()))–\(Int(maxBPM.rounded())) bpm · Last 24h"
+            }
+            return "Last 24 hours"
+        }
+
+        if let pt = selectedExplorerPoint {
+            let dStr = MultiScaleComparisonLineChart.formatPointDate(pt.originalDate, scale: window.scale)
+            if let lo = pt.minValue, let hi = pt.maxValue {
+                return "\(dStr) · \(Int(lo.rounded()))–\(Int(hi.rounded())) bpm"
+            }
+            return "\(dStr) · Avg \(Int(pt.value.rounded())) bpm"
+        }
+        if window.hasComparison,
+           let pAvg = explorerSummary?.heartRate.primaryAverage,
+           let cAvg = explorerSummary?.heartRate.comparisonAverage,
+           let compShort = window.comparisonShortLabel {
+            return "Avg \(Int(pAvg.rounded())) vs \(Int(cAvg.rounded())) bpm (\(compShort))"
+        }
+        if let hr = explorerSummary?.heartRate, !hr.primaryPoints.isEmpty {
+            let mins = hr.primaryPoints.compactMap { $0.minValue ?? $0.value }
+            let maxs = hr.primaryPoints.compactMap { $0.maxValue ?? $0.value }
+            if let lo = mins.min(), let hi = maxs.max() {
+                return "\(Int(lo.rounded()))–\(Int(hi.rounded())) bpm · \(window.primaryLabel)"
+            }
+        }
+        return window.primaryLabel
     }
 
     private func eventSummaryStrip(_ summary: HeartRate24hSummary) -> some View {

@@ -131,27 +131,33 @@ function mergedMinutes(intervals) {
 
 async function daily(dd, off, from, to) {
   const mod = time.shiftMod(off);
+  const [rawLo, rawHi] = time.sargableUtcBounds(from, to);
   const [rhrRows, hrvRows, tempRows] = await Promise.all([
     all(dd, `SELECT date(start_date, ${mod}) AS d, CAST(value AS REAL) AS v FROM health_metrics
-              WHERE data_type = '${RHR}' AND source LIKE ? AND date(start_date, ${mod}) BETWEEN ? AND ?`,
-      [cfg.energySourceLike, from, to]),
+              WHERE data_type = '${RHR}' AND start_date >= ? AND start_date <= ?
+                AND source LIKE ? AND date(start_date, ${mod}) BETWEEN ? AND ?`,
+      [rawLo, rawHi, cfg.energySourceLike, from, to]),
     all(dd, `SELECT date(start_date, ${mod}) AS d, CAST(value AS REAL) AS v FROM health_metrics
-              WHERE data_type = '${HRV}' AND source LIKE ? AND date(start_date, ${mod}) BETWEEN ? AND ?`,
-      [cfg.energySourceLike, from, to]),
+              WHERE data_type = '${HRV}' AND start_date >= ? AND start_date <= ?
+                AND source LIKE ? AND date(start_date, ${mod}) BETWEEN ? AND ?`,
+      [rawLo, rawHi, cfg.energySourceLike, from, to]),
     all(dd, `SELECT date(start_date, ${mod}) AS d, CAST(value AS REAL) AS v FROM health_metrics
-              WHERE data_type = '${TEMP}' AND source LIKE ? AND date(start_date, ${mod}) BETWEEN ? AND ?`,
-      [cfg.energySourceLike, from, to]),
+              WHERE data_type = '${TEMP}' AND start_date >= ? AND start_date <= ?
+                AND source LIKE ? AND date(start_date, ${mod}) BETWEEN ? AND ?`,
+      [rawLo, rawHi, cfg.energySourceLike, from, to]),
   ]);
 
-  /* Sleep: widen the UTC window by a day each side so a night that starts
-     before midnight or ends after it is still seen in full. */
+  /* Sleep: widen the UTC window by 2 days each side via sargable start_date bounds
+     so nights crossing midnight in any timezone (-12..+14) are captured via index. */
   const sleepRows = await all(
     dd,
     `SELECT start_date, end_date, CAST(value AS INTEGER) AS stage FROM health_metrics
-      WHERE data_type = '${SLEEP}' AND source LIKE ?
-        AND end_date >= ? AND start_date <= ?
+      WHERE data_type = '${SLEEP}'
+        AND start_date >= ? AND start_date <= ?
+        AND source LIKE ?
+        AND end_date >= ?
       ORDER BY start_date`,
-    [cfg.energySourceLike, `${time.addDays(from, -1)}T00:00:00Z`, `${time.addDays(to, 1)}T23:59:59Z`],
+    [rawLo, rawHi, cfg.energySourceLike, `${time.addDays(from, -1)}`],
   );
   const buckets = new Map();
   for (const r of sleepRows) {
@@ -176,9 +182,11 @@ async function daily(dd, off, from, to) {
   const workoutRows = await all(
     dd,
     `SELECT start_date, end_date, source, metadata FROM health_metrics
-      WHERE data_type = '${WORKOUT}' AND date(start_date, ${mod}) BETWEEN ? AND ?
+      WHERE data_type = '${WORKOUT}'
+        AND start_date >= ? AND start_date <= ?
+        AND date(start_date, ${mod}) BETWEEN ? AND ?
       ORDER BY start_date`,
-    [from, to],
+    [rawLo, rawHi, from, to],
   );
   const preferredRe = likeToRegex(cfg.energySourceLike);
   const candidates = [];
