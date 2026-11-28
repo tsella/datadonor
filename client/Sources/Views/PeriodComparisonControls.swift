@@ -255,19 +255,63 @@ struct MultiScaleComparisonLineChart: View {
     let seriesTitle: String
     let accent: Color
     var showMinMaxRangeBars: Bool = false
+    var sleepWindows: [HeartRateSleepWindow] = []
+    var workoutWindows: [HeartRateWorkoutWindow] = []
     let formatValue: (Double) -> String
     let formatAxisValue: (Double) -> String
     @Binding var selectedPoint: TimeSeriesBucketPoint?
 
     var body: some View {
         let yFloor = summary.yAxisDomain.lowerBound
+        let yCeiling = summary.yAxisDomain.upperBound
         let latestPrimary = summary.primaryPoints.last
         let maxMatchDist = matchTolerance(for: summary.window.scale)
         let matchedComp: TimeSeriesBucketPoint? = selectedPoint.flatMap {
             summary.nearestComparison(to: $0.date, maxDistance: maxMatchDist)
         }
+        let activeWorkout: HeartRateWorkoutWindow? = selectedPoint.flatMap { pt in
+            workoutWindows.first { pt.date >= $0.start && pt.date <= $0.end }
+        }
+        let activeSleep: HeartRateSleepWindow? = selectedPoint.flatMap { pt in
+            sleepWindows.first { pt.date >= $0.start && pt.date <= $0.end }
+        }
 
         Chart {
+            // 0. Optional shaded Sleep & Workout bands on Day views (behind traces)
+            if summary.window.scale == .day {
+                ForEach(sleepWindows) { sleep in
+                    let isHighlighted = (activeWorkout == nil && activeSleep?.id == sleep.id)
+                    RectangleMark(
+                        xStart: .value("Sleep Start", sleep.start),
+                        xEnd: .value("Sleep End", sleep.end),
+                        yStart: .value("Floor", yFloor),
+                        yEnd: .value("Ceiling", yCeiling)
+                    )
+                    .foregroundStyle(
+                        isHighlighted
+                            ? AppTheme.Colors.sleepBandHighlightedGradient
+                            : AppTheme.Colors.sleepBandGradient
+                    )
+                    .cornerRadius(4)
+                }
+
+                ForEach(workoutWindows) { workout in
+                    let isHighlighted = (activeWorkout?.id == workout.id)
+                    RectangleMark(
+                        xStart: .value("Workout Start", workout.start),
+                        xEnd: .value("Workout End", workout.end),
+                        yStart: .value("Floor", yFloor),
+                        yEnd: .value("Ceiling", yCeiling)
+                    )
+                    .foregroundStyle(
+                        isHighlighted
+                            ? AppTheme.Colors.workoutBandHighlightedGradient
+                            : AppTheme.Colors.workoutBandGradient
+                    )
+                    .cornerRadius(4)
+                }
+            }
+
             // 1. Comparison period dashed trace + markers (rendered behind primary)
             if summary.comparisonPoints.count >= 2 {
                 ForEach(summary.comparisonPoints) { compPt in

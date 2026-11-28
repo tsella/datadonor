@@ -906,6 +906,158 @@ final class HealthVitalsStore: ObservableObject {
         let heartRate: ComparisonMetricSummary
         let restingHeartRateAverage: Double?
         let hrvAverage: Double?
+        let sleepWindows: [HeartRateSleepWindow]
+        let workouts: [HeartRateWorkoutWindow]
+        let totalSleepSeconds: TimeInterval
+        let averageSleepSecondsPerNight: TimeInterval?
+        let sleepNightsCount: Int
+        let comparisonAverageSleepSeconds: TimeInterval?
+        let totalWorkoutSeconds: TimeInterval
+        let averageWorkoutSecondsPerDay: TimeInterval?
+        let workoutCount: Int
+        let comparisonAverageWorkoutSeconds: TimeInterval?
+
+        func workout(at date: Date) -> HeartRateWorkoutWindow? {
+            workouts.first { date >= $0.start && date <= $0.end }
+        }
+
+        func sleepWindow(at date: Date) -> HeartRateSleepWindow? {
+            sleepWindows.first { date >= $0.start && date <= $0.end }
+        }
+
+        private static func periodDayCount(
+            start: Date,
+            end: Date,
+            queryEnd: Date,
+            calendar: Calendar
+        ) -> Int {
+            let effectiveEnd = min(end, queryEnd)
+            let startDay = calendar.startOfDay(for: start)
+            let endDay = calendar.startOfDay(for: effectiveEnd)
+            let diff = calendar.dateComponents([.day], from: startDay, to: endDay).day ?? 0
+            let includesPartialEndDay = effectiveEnd.timeIntervalSince(endDay) > 60
+            return max(1, diff + (includesPartialEndDay ? 1 : 0))
+        }
+
+        static func build(
+            heartRate: ComparisonMetricSummary,
+            restingHeartRateAverage: Double?,
+            hrvAverage: Double?,
+            primarySleepSamples: [RawSleepSample],
+            comparisonSleepSamples: [RawSleepSample],
+            primaryWorkouts: [HeartRateWorkoutWindow],
+            comparisonWorkouts: [HeartRateWorkoutWindow],
+            window: ResolvedPeriodWindow,
+            calendar: Calendar = .current
+        ) -> HeartRatePeriodComparisonSummary {
+            let dedupedPrimaryWorkouts = HeartRate24hSummary.deduplicateAndClipWorkouts(
+                primaryWorkouts,
+                windowStart: window.primaryStart,
+                windowEnd: window.primaryEnd
+            )
+            let totalWorkoutSec = Sleep24hSummary.mergeIntervals(
+                dedupedPrimaryWorkouts.map { ($0.start, $0.end) }
+            ).reduce(0.0) { $0 + max(0, $1.1.timeIntervalSince($1.0)) }
+
+            let primaryDays = periodDayCount(
+                start: window.primaryStart,
+                end: window.primaryEnd,
+                queryEnd: window.primaryQueryEnd,
+                calendar: calendar
+            )
+            let avgWorkoutPerDay: TimeInterval? = window.scale == .day
+                ? nil
+                : (totalWorkoutSec / Double(primaryDays))
+
+            var compAvgWorkoutSec: TimeInterval?
+            if window.hasComparison, let cStart = window.comparisonStart, let cEnd = window.comparisonEnd {
+                let dedupedComp = HeartRate24hSummary.deduplicateAndClipWorkouts(
+                    comparisonWorkouts,
+                    windowStart: cStart,
+                    windowEnd: cEnd
+                )
+                let compTotal = Sleep24hSummary.mergeIntervals(
+                    dedupedComp.map { ($0.start, $0.end) }
+                ).reduce(0.0) { $0 + max(0, $1.1.timeIntervalSince($1.0)) }
+                if window.scale == .day {
+                    compAvgWorkoutSec = compTotal
+                } else {
+                    let compDays = periodDayCount(start: cStart, end: cEnd, queryEnd: cEnd, calendar: calendar)
+                    compAvgWorkoutSec = compTotal / Double(compDays)
+                }
+            }
+
+            if window.scale == .day {
+                let sleepDay = Sleep24hSummary.build(
+                    samples: primarySleepSamples,
+                    windowEnd: window.primaryEnd
+                )
+                let clippedSleep = HeartRate24hSummary.clipSleepWindows(
+                    HeartRateSleepWindow.windows(from: sleepDay.segments),
+                    windowStart: window.primaryStart,
+                    windowEnd: window.primaryEnd
+                )
+                let totalSleepSec = clippedSleep.reduce(0.0) { $0 + $1.asleepSeconds }
+
+                var compSleepSec: TimeInterval?
+                if window.hasComparison, let cStart = window.comparisonStart, let cEnd = window.comparisonEnd {
+                    let compDay = Sleep24hSummary.build(
+                        samples: comparisonSleepSamples,
+                        windowEnd: cEnd
+                    )
+                    let clippedComp = HeartRate24hSummary.clipSleepWindows(
+                        HeartRateSleepWindow.windows(from: compDay.segments),
+                        windowStart: cStart,
+                        windowEnd: cEnd
+                    )
+                    let sec = clippedComp.reduce(0.0) { $0 + $1.asleepSeconds }
+                    if sec > 0 { compSleepSec = sec }
+                }
+
+                return HeartRatePeriodComparisonSummary(
+                    heartRate: heartRate,
+                    restingHeartRateAverage: restingHeartRateAverage,
+                    hrvAverage: hrvAverage,
+                    sleepWindows: clippedSleep,
+                    workouts: dedupedPrimaryWorkouts,
+                    totalSleepSeconds: totalSleepSec,
+                    averageSleepSecondsPerNight: totalSleepSec > 0 ? totalSleepSec : nil,
+                    sleepNightsCount: totalSleepSec > 0 ? 1 : 0,
+                    comparisonAverageSleepSeconds: compSleepSec,
+                    totalWorkoutSeconds: totalWorkoutSec,
+                    averageWorkoutSecondsPerDay: nil,
+                    workoutCount: dedupedPrimaryWorkouts.count,
+                    comparisonAverageWorkoutSeconds: compAvgWorkoutSec
+                )
+            } else {
+                let sleepComp = SleepPeriodComparisonSummary.build(
+                    primarySamples: primarySleepSamples,
+                    comparisonSamples: comparisonSleepSamples,
+                    window: window,
+                    calendar: calendar
+                )
+                let nights = sleepComp.buckets.reduce(0) { $0 + $1.recordedNights }
+                let avgSleepSec = sleepComp.averageAsleepSeconds
+                let totalSleepSec = (avgSleepSec ?? 0) * Double(nights)
+                let compAvgSleepSec = sleepComp.comparisonAverageAsleepSeconds
+
+                return HeartRatePeriodComparisonSummary(
+                    heartRate: heartRate,
+                    restingHeartRateAverage: restingHeartRateAverage,
+                    hrvAverage: hrvAverage,
+                    sleepWindows: [],
+                    workouts: dedupedPrimaryWorkouts,
+                    totalSleepSeconds: totalSleepSec,
+                    averageSleepSecondsPerNight: avgSleepSec,
+                    sleepNightsCount: nights,
+                    comparisonAverageSleepSeconds: compAvgSleepSec,
+                    totalWorkoutSeconds: totalWorkoutSec,
+                    averageWorkoutSecondsPerDay: avgWorkoutPerDay,
+                    workoutCount: dedupedPrimaryWorkouts.count,
+                    comparisonAverageWorkoutSeconds: compAvgWorkoutSec
+                )
+            }
+        }
     }
 
     private var explorerHeartRateCache: [String: HeartRatePeriodComparisonSummary] = [:]
@@ -1101,6 +1253,8 @@ final class HealthVitalsStore: ObservableObject {
 
         let bpmUnit = HKUnit.count().unitDivided(by: .minute())
         let msUnit = HKUnit.secondUnit(with: .milli)
+        let pSleepStart = window.primaryStart.addingTimeInterval(-12 * 3600)
+        let pSleepEnd = window.primaryQueryEnd
 
         async let hrComp = Self.fetchDiscreteComparison(
             healthStore: healthStore,
@@ -1125,14 +1279,52 @@ final class HealthVitalsStore: ObservableObject {
             end: window.primaryQueryEnd,
             unit: msUnit
         )
+        async let pSleep: [RawSleepSample] = (try? await Self.querySleepSamples(
+            healthStore: healthStore,
+            start: pSleepStart,
+            end: pSleepEnd
+        )) ?? []
+        async let pWorkouts: [HeartRateWorkoutWindow] = (try? await Self.queryWorkouts(
+            healthStore: healthStore,
+            start: window.primaryStart,
+            end: window.primaryQueryEnd
+        )) ?? []
+        async let cSleep: [RawSleepSample] = {
+            guard window.hasComparison, let cStart = window.comparisonStart, let cEnd = window.comparisonEnd else {
+                return []
+            }
+            return (try? await Self.querySleepSamples(
+                healthStore: healthStore,
+                start: cStart.addingTimeInterval(-12 * 3600),
+                end: cEnd
+            )) ?? []
+        }()
+        async let cWorkouts: [HeartRateWorkoutWindow] = {
+            guard window.hasComparison, let cStart = window.comparisonStart, let cEnd = window.comparisonEnd else {
+                return []
+            }
+            return (try? await Self.queryWorkouts(
+                healthStore: healthStore,
+                start: cStart,
+                end: cEnd
+            )) ?? []
+        }()
 
-        let (hr, rhr, hrv) = await (hrComp, rhrAvg, hrvAvg)
+        let (hr, rhr, hrv, ps, pw, cs, cw) = await (hrComp, rhrAvg, hrvAvg, pSleep, pWorkouts, cSleep, cWorkouts)
         guard !Task.isCancelled else { return nil }
-        let summary = HeartRatePeriodComparisonSummary(
-            heartRate: hr,
-            restingHeartRateAverage: rhr,
-            hrvAverage: hrv
-        )
+        let summary = await Task.detached(priority: .userInitiated) {
+            HeartRatePeriodComparisonSummary.build(
+                heartRate: hr,
+                restingHeartRateAverage: rhr,
+                hrvAverage: hrv,
+                primarySleepSamples: ps,
+                comparisonSleepSamples: cs,
+                primaryWorkouts: pw,
+                comparisonWorkouts: cw,
+                window: window
+            )
+        }.value
+        guard !Task.isCancelled else { return nil }
         explorerHeartRateCache[key] = summary
         return summary
     }

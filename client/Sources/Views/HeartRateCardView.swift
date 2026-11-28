@@ -210,25 +210,11 @@ struct HeartRate24hSummary: Equatable, Sendable, Codable {
         return abs(candidate.date.timeIntervalSince(date)) <= maxDistance ? candidate : nil
     }
 
-    static func build(
-        samples: [HeartRateSamplePoint],
-        workouts: [HeartRateWorkoutWindow] = [],
-        sleepWindows: [HeartRateSleepWindow] = [],
-        restingHeartRateBPM: Double?,
-        hrvSamples24h: [Double],
-        fallbackHRV: Double?,
-        windowEnd: Date,
-        bucketInterval: TimeInterval = 15 * 60,
-        gapBreakThreshold: TimeInterval = 45 * 60
-    ) -> HeartRate24hSummary {
-        let windowStart = windowEnd.addingTimeInterval(-24 * 60 * 60)
-        let inWindow = samples
-            .filter { $0.bpm.isFinite && $0.bpm > 0 && $0.date >= windowStart && $0.date <= windowEnd }
-            .sorted { $0.date < $1.date }
-
-        // Clip workouts to the 24h window and deduplicate overlapping multi-writer sessions
-        // (e.g. Apple Watch + Strava + Peloton writing the same workout with ±1–10s jitter
-        // or differing activity labels), preferring Apple Watch first-party data, then kcal.
+    static func deduplicateAndClipWorkouts(
+        _ workouts: [HeartRateWorkoutWindow],
+        windowStart: Date,
+        windowEnd: Date
+    ) -> [HeartRateWorkoutWindow] {
         var clippedCandidates: [HeartRateWorkoutWindow] = []
         clippedCandidates.reserveCapacity(workouts.count)
         for workout in workouts {
@@ -258,8 +244,15 @@ struct HeartRate24hSummary: Equatable, Sendable, Codable {
             }
         }
         clippedWorkouts.sort { $0.start < $1.start }
+        return clippedWorkouts
+    }
 
-        let clippedSleep: [HeartRateSleepWindow] = sleepWindows.compactMap { sleep in
+    static func clipSleepWindows(
+        _ sleepWindows: [HeartRateSleepWindow],
+        windowStart: Date,
+        windowEnd: Date
+    ) -> [HeartRateSleepWindow] {
+        sleepWindows.compactMap { sleep in
             let s = max(sleep.start, windowStart)
             let e = min(sleep.end, windowEnd)
             let span = e.timeIntervalSince(s)
@@ -271,6 +264,34 @@ struct HeartRate24hSummary: Equatable, Sendable, Codable {
             guard scaledAsleep >= 60 else { return nil }
             return HeartRateSleepWindow(start: s, end: e, asleepSeconds: scaledAsleep)
         }.sorted { $0.start < $1.start }
+    }
+
+    static func build(
+        samples: [HeartRateSamplePoint],
+        workouts: [HeartRateWorkoutWindow] = [],
+        sleepWindows: [HeartRateSleepWindow] = [],
+        restingHeartRateBPM: Double?,
+        hrvSamples24h: [Double],
+        fallbackHRV: Double?,
+        windowEnd: Date,
+        bucketInterval: TimeInterval = 15 * 60,
+        gapBreakThreshold: TimeInterval = 45 * 60
+    ) -> HeartRate24hSummary {
+        let windowStart = windowEnd.addingTimeInterval(-24 * 60 * 60)
+        let inWindow = samples
+            .filter { $0.bpm.isFinite && $0.bpm > 0 && $0.date >= windowStart && $0.date <= windowEnd }
+            .sorted { $0.date < $1.date }
+
+        let clippedWorkouts = deduplicateAndClipWorkouts(
+            workouts,
+            windowStart: windowStart,
+            windowEnd: windowEnd
+        )
+        let clippedSleep = clipSleepWindows(
+            sleepWindows,
+            windowStart: windowStart,
+            windowEnd: windowEnd
+        )
 
         let latestBPM = inWindow.last?.bpm
         let minBPM = inWindow.map(\.bpm).min()
@@ -494,24 +515,37 @@ struct HeartRateCardView: View {
                             .frame(maxWidth: .infinity, alignment: .center)
                             .padding(.vertical, 40)
                     }
-                } else if let hrSummary = explorerSummary?.heartRate, !hrSummary.isEmpty {
+                } else if let explorer = explorerSummary, !explorer.heartRate.isEmpty {
+                    let hrSummary = explorer.heartRate
                     MultiScaleComparisonLineChart(
                         summary: hrSummary,
                         seriesTitle: "Heart Rate",
                         accent: AppTheme.Colors.coral,
                         showMinMaxRangeBars: true,
+                        sleepWindows: window.scale == .day ? explorer.sleepWindows : [],
+                        workoutWindows: window.scale == .day ? explorer.workouts : [],
                         formatValue: { "\(Int($0.rounded()))" },
                         formatAxisValue: { "\(Int($0.rounded()))" },
                         selectedPoint: $selectedExplorerPoint
                     )
                     .frame(height: 200)
 
+                    if hasExplorerEventChips(explorer, scale: window.scale) {
+                        explorerEventSummaryStrip(explorer, window: window)
+                    }
+
                     HStack(spacing: 10) {
-                        legendChip(color: AppTheme.Colors.coral, label: "\(window.primaryShortLabel) avg & range", isDashed: false)
+                        legendChip(color: AppTheme.Colors.coral, label: window.scale == .day ? "HR" : "\(window.primaryShortLabel) avg & range", isDashed: false)
                         if window.hasComparison, let compShort = window.comparisonShortLabel {
                             legendChip(color: AppTheme.Colors.slateTeal, label: "vs \(compShort)", isDashed: true)
                         } else if let avg = hrSummary.primaryAverage {
                             legendChip(color: AppTheme.Colors.slateTeal, label: "Avg \(Int(avg.rounded())) bpm", isDashed: true)
+                        }
+                        if window.scale == .day && !explorer.sleepWindows.isEmpty {
+                            legendChip(color: AppTheme.Colors.sleepDeep, label: "Sleep", isDashed: false)
+                        }
+                        if window.scale == .day && !explorer.workouts.isEmpty {
+                            legendChip(color: AppTheme.Colors.ochre, label: "Activity", isDashed: false)
                         }
                         Spacer(minLength: 4)
                         Text(explorerFooterLabel(hrSummary: hrSummary, window: window))
@@ -640,10 +674,23 @@ struct HeartRateCardView: View {
 
         if let pt = selectedExplorerPoint {
             let dStr = MultiScaleComparisonLineChart.formatPointDate(pt.originalDate, scale: window.scale)
-            if let lo = pt.minValue, let hi = pt.maxValue {
-                return "\(dStr) · \(Int(lo.rounded()))–\(Int(hi.rounded())) bpm"
+            let rangeText: String = {
+                if let lo = pt.minValue, let hi = pt.maxValue {
+                    let loI = Int(lo.rounded())
+                    let hiI = Int(hi.rounded())
+                    return loI == hiI ? "\(loI) bpm" : "\(loI)–\(hiI) bpm"
+                }
+                return "Avg \(Int(pt.value.rounded())) bpm"
+            }()
+            if window.scale == .day, let explorer = explorerSummary {
+                if let workout = explorer.workout(at: pt.date) {
+                    return "\(dStr) · \(workout.activityName) · \(rangeText)"
+                }
+                if explorer.sleepWindow(at: pt.date) != nil {
+                    return "\(dStr) · Sleep · \(rangeText)"
+                }
             }
-            return "\(dStr) · Avg \(Int(pt.value.rounded())) bpm"
+            return "\(dStr) · \(rangeText)"
         }
         if window.hasComparison,
            let pAvg = explorerSummary?.heartRate.primaryAverage,
@@ -693,6 +740,107 @@ struct HeartRateCardView: View {
         }
     }
 
+    private func hasExplorerEventChips(
+        _ explorer: HealthVitalsStore.HeartRatePeriodComparisonSummary,
+        scale: ChartTimeScale
+    ) -> Bool {
+        if scale == .day {
+            return !explorer.sleepWindows.isEmpty || !explorer.workouts.isEmpty
+        }
+        return explorer.averageSleepSecondsPerNight != nil || explorer.averageWorkoutSecondsPerDay != nil
+    }
+
+    private func explorerEventSummaryStrip(
+        _ explorer: HealthVitalsStore.HeartRatePeriodComparisonSummary,
+        window: ResolvedPeriodWindow
+    ) -> some View {
+        let activeWorkout: HeartRateWorkoutWindow? = window.scale == .day
+            ? selectedExplorerPoint.flatMap { explorer.workout(at: $0.date) }
+            : nil
+        let isSleepHighlighted: Bool = window.scale == .day && activeWorkout == nil &&
+            (selectedExplorerPoint.flatMap { explorer.sleepWindow(at: $0.date) } != nil)
+        let isActivityHighlighted: Bool = (activeWorkout != nil)
+
+        return HStack(spacing: 8) {
+            if window.scale == .day {
+                if !explorer.sleepWindows.isEmpty {
+                    let deltaText = formatDurationDelta(
+                        current: explorer.totalSleepSeconds,
+                        comparison: window.hasComparison ? explorer.comparisonAverageSleepSeconds : nil
+                    )
+                    eventChip(
+                        symbolName: "moon.zzz.fill",
+                        title: "Sleep",
+                        detail: "· \(Sleep24hSummary.formatDuration(explorer.totalSleepSeconds))\(deltaText)",
+                        tint: AppTheme.Colors.sleepDeep,
+                        isHighlighted: isSleepHighlighted
+                    )
+                }
+                if !explorer.workouts.isEmpty {
+                    let symbol = explorer.workouts.count == 1
+                        ? explorer.workouts[0].symbolName
+                        : "figure.mixed.cardio"
+                    let deltaText = formatDurationDelta(
+                        current: explorer.totalWorkoutSeconds,
+                        comparison: window.hasComparison ? explorer.comparisonAverageWorkoutSeconds : nil
+                    )
+                    eventChip(
+                        symbolName: symbol,
+                        title: "Activities",
+                        detail: "· \(Sleep24hSummary.formatDuration(explorer.totalWorkoutSeconds))\(deltaText)",
+                        tint: AppTheme.Colors.ochre,
+                        isHighlighted: isActivityHighlighted
+                    )
+                }
+            } else {
+                if let avgSleep = explorer.averageSleepSecondsPerNight {
+                    let deltaText = formatDurationDelta(
+                        current: avgSleep,
+                        comparison: window.hasComparison ? explorer.comparisonAverageSleepSeconds : nil
+                    )
+                    eventChip(
+                        symbolName: "moon.zzz.fill",
+                        title: "Avg Sleep",
+                        detail: "· \(Sleep24hSummary.formatDuration(avgSleep))\(deltaText)",
+                        tint: AppTheme.Colors.sleepDeep,
+                        isHighlighted: false
+                    )
+                }
+                if let avgWorkout = explorer.averageWorkoutSecondsPerDay {
+                    let formatted = avgWorkout >= 60
+                        ? "\(Sleep24hSummary.formatDuration(avgWorkout))/d"
+                        : "0m/d"
+                    let deltaText = formatDurationDelta(
+                        current: avgWorkout,
+                        comparison: window.hasComparison ? explorer.comparisonAverageWorkoutSeconds : nil
+                    )
+                    eventChip(
+                        symbolName: "figure.mixed.cardio",
+                        title: "Avg Workouts",
+                        detail: "· \(formatted)\(deltaText)",
+                        tint: AppTheme.Colors.ochre,
+                        isHighlighted: false
+                    )
+                }
+            }
+            Spacer(minLength: 0)
+        }
+    }
+
+    private func formatDurationDelta(current: TimeInterval, comparison: TimeInterval?) -> String {
+        guard let comparison else { return "" }
+        let diffMinutes = Int(((current - comparison) / 60.0).rounded())
+        guard abs(diffMinutes) >= 1 else { return "" }
+        let sign = diffMinutes > 0 ? "+" : "-"
+        let absMin = abs(diffMinutes)
+        if absMin >= 60 {
+            let h = absMin / 60
+            let m = absMin % 60
+            return m == 0 ? " (\(sign)\(h)h)" : " (\(sign)\(h)h\(m)m)"
+        }
+        return " (\(sign)\(absMin)m)"
+    }
+
     private func eventChip(
         symbolName: String,
         title: String,
@@ -709,11 +857,13 @@ struct HeartRateCardView: View {
                 .font(.system(size: 11, weight: .semibold, design: .rounded))
                 .foregroundColor(.primary)
                 .lineLimit(1)
+                .minimumScaleFactor(0.85)
             Text(detail)
                 .font(.system(size: 11, weight: .medium, design: .rounded))
                 .foregroundColor(.secondary)
                 .monospacedDigit()
                 .lineLimit(1)
+                .minimumScaleFactor(0.85)
         }
         .padding(.horizontal, 10)
         .frame(height: 26)

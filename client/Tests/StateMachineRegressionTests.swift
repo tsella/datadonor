@@ -2394,5 +2394,172 @@ final class StateMachineRegressionTests: XCTestCase {
         let reset = ResolvedGaitBodyProfile.resolve(detected: detectedFemaleAthlete, overrides: overrides)
         XCTAssertEqual(reset, autoResolved)
         XCTAssertEqual(ResolvedGaitBodyProfile.formatHeightWithImperial(178.0), "178 cm (5'10\")")
+        XCTAssertEqual(reset.weightKg, 68.0)
+        XCTAssertTrue(reset.compactStageLabel.contains("68 kg"))
+        XCTAssertEqual(ResolvedGaitBodyProfile.formatWeightWithImperial(72.5), "72.5 kg (160 lb)")
+    }
+
+    func testGaitBodyProfileWeightOverrideReinfersBuild() {
+        let detected = DetectedBodyProfile.fromHealthReadings(
+            sex: .female,
+            heightCm: 170.0,
+            weightKg: 56.0,
+            bmi: nil,
+            bodyFatRaw: nil
+        )
+        var overrides = GaitProfileOverrides()
+        let auto = ResolvedGaitBodyProfile.resolve(detected: detected, overrides: overrides)
+        XCTAssertEqual(auto.weightKg, 56.0)
+        XCTAssertEqual(auto.build, .lean)
+        XCTAssertTrue(auto.weightIsFromHealth)
+
+        // Overriding weight while Build is Auto should live-update the inferred build
+        overrides.weightKgOverride = 92.0
+        let custom = ResolvedGaitBodyProfile.resolve(detected: detected, overrides: overrides)
+        XCTAssertEqual(custom.weightKg, 92.0)
+        XCTAssertFalse(custom.weightIsFromHealth)
+        XCTAssertTrue(custom.hasAnyOverride)
+        XCTAssertEqual(custom.build, .broad)
+        XCTAssertTrue(custom.compactStageLabel.contains("92 kg"))
+    }
+
+    func testHeartRatePeriodComparisonSleepAndWorkoutsForPastDayAndWeekly() {
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = TimeZone(secondsFromGMT: 0)!
+        let now = cal.date(from: DateComponents(year: 2026, month: 11, day: 28, hour: 15, minute: 0))!
+
+        // 1. Past Day (2 days ago): Nov 26 00:00 .. Nov 27 00:00
+        let pastDayWindow = ResolvedPeriodWindow.resolve(
+            scale: .day,
+            periodOffset: -2,
+            comparison: .off,
+            now: now,
+            calendar: cal
+        )
+        let daySleepStart = pastDayWindow.primaryStart.addingTimeInterval(-1 * 3600) // Nov 25 23:00
+        let daySleepEnd = pastDayWindow.primaryStart.addingTimeInterval(6.5 * 3600)  // Nov 26 06:30
+        let daySleep = [
+            RawSleepSample(
+                startDate: daySleepStart,
+                endDate: daySleepEnd,
+                categoryValue: HKCategoryValueSleepAnalysis.asleepCore.rawValue,
+                sourceKey: "Apple Watch",
+                isWatchSource: true
+            )
+        ]
+        let workoutStart = pastDayWindow.primaryStart.addingTimeInterval(8 * 3600)
+        let workoutEnd = workoutStart.addingTimeInterval(45 * 60)
+        let dayWorkouts = [
+            HeartRateWorkoutWindow(
+                start: workoutStart,
+                end: workoutEnd,
+                activityName: "Run",
+                symbolName: "figure.run",
+                durationMinutes: 45,
+                activeKilocalories: 420,
+                isWatchSource: true
+            ),
+            // Overlapping duplicate from 3rd-party app should be deduplicated
+            HeartRateWorkoutWindow(
+                start: workoutStart.addingTimeInterval(15),
+                end: workoutEnd.addingTimeInterval(-10),
+                activityName: "Run",
+                symbolName: "figure.run",
+                durationMinutes: 45,
+                activeKilocalories: 400,
+                isWatchSource: false
+            )
+        ]
+        let emptyHR = ComparisonMetricSummary.buildFromSamples(
+            primarySamples: [],
+            window: pastDayWindow,
+            stepPadding: 10,
+            defaultRange: 50...130,
+            calendar: cal
+        )
+        let pastDaySummary = HealthVitalsStore.HeartRatePeriodComparisonSummary.build(
+            heartRate: emptyHR,
+            restingHeartRateAverage: 56,
+            hrvAverage: 62,
+            primarySleepSamples: daySleep,
+            comparisonSleepSamples: [],
+            primaryWorkouts: dayWorkouts,
+            comparisonWorkouts: [],
+            window: pastDayWindow,
+            calendar: cal
+        )
+        XCTAssertEqual(pastDaySummary.sleepWindows.count, 1)
+        XCTAssertEqual(pastDaySummary.totalSleepSeconds, 6.5 * 3600, accuracy: 60)
+        XCTAssertEqual(pastDaySummary.workouts.count, 1)
+        XCTAssertEqual(pastDaySummary.totalWorkoutSeconds, 45 * 60, accuracy: 1)
+
+        // 2. Weekly with WoW comparison: avg sleep per night + avg workout per day
+        let weekWindow = ResolvedPeriodWindow.resolve(
+            scale: .week,
+            periodOffset: -1,
+            comparison: .previousPeriod,
+            now: now,
+            calendar: cal
+        )
+        var weekSleep: [RawSleepSample] = []
+        for d in 0..<7 {
+            let day = cal.date(byAdding: .day, value: d, to: weekWindow.primaryStart)!
+            weekSleep.append(RawSleepSample(
+                startDate: day.addingTimeInterval(1 * 3600),
+                endDate: day.addingTimeInterval(8.5 * 3600), // 7.5h each night
+                categoryValue: HKCategoryValueSleepAnalysis.asleepCore.rawValue,
+                sourceKey: "Apple Watch",
+                isWatchSource: true
+            ))
+        }
+        var compSleep: [RawSleepSample] = []
+        if let cStart = weekWindow.comparisonStart {
+            for d in 0..<7 {
+                let day = cal.date(byAdding: .day, value: d, to: cStart)!
+                compSleep.append(RawSleepSample(
+                    startDate: day.addingTimeInterval(1 * 3600),
+                    endDate: day.addingTimeInterval(8.0 * 3600), // 7.0h each night
+                    categoryValue: HKCategoryValueSleepAnalysis.asleepCore.rawValue,
+                    sourceKey: "Apple Watch",
+                    isWatchSource: true
+                ))
+            }
+        }
+        // 7 workouts of 35 min each in primary week -> 35 min/day avg
+        let weekWorkouts: [HeartRateWorkoutWindow] = (0..<7).map { d in
+            let s = cal.date(byAdding: .day, value: d, to: weekWindow.primaryStart)!.addingTimeInterval(9 * 3600)
+            return HeartRateWorkoutWindow(
+                start: s,
+                end: s.addingTimeInterval(35 * 60),
+                activityName: "Run",
+                symbolName: "figure.run",
+                durationMinutes: 35,
+                activeKilocalories: 320,
+                isWatchSource: true
+            )
+        }
+        let weekSummary = HealthVitalsStore.HeartRatePeriodComparisonSummary.build(
+            heartRate: ComparisonMetricSummary.buildFromSamples(
+                primarySamples: [],
+                window: weekWindow,
+                stepPadding: 10,
+                defaultRange: 50...130,
+                calendar: cal
+            ),
+            restingHeartRateAverage: 55,
+            hrvAverage: 64,
+            primarySleepSamples: weekSleep,
+            comparisonSleepSamples: compSleep,
+            primaryWorkouts: weekWorkouts,
+            comparisonWorkouts: [],
+            window: weekWindow,
+            calendar: cal
+        )
+        XCTAssertTrue(weekSummary.sleepWindows.isEmpty)
+        XCTAssertEqual(weekSummary.sleepNightsCount, 7)
+        XCTAssertEqual(weekSummary.averageSleepSecondsPerNight ?? 0, 7.5 * 3600, accuracy: 60)
+        XCTAssertEqual(weekSummary.comparisonAverageSleepSeconds ?? 0, 7.0 * 3600, accuracy: 60)
+        XCTAssertEqual(weekSummary.workoutCount, 7)
+        XCTAssertEqual(weekSummary.averageWorkoutSecondsPerDay ?? 0, 35 * 60, accuracy: 1)
     }
 }

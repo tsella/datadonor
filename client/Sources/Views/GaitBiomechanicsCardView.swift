@@ -170,35 +170,43 @@ struct GaitProfileOverrides: Equatable, Sendable {
     static let formStorageKey = "gaitBodyFormOverride"
     static let buildStorageKey = "gaitBodyBuildOverride"
     static let heightStorageKey = "gaitBodyHeightCmOverride"
+    static let weightStorageKey = "gaitBodyWeightKgOverride"
 
     var formOverride: GaitBodyForm?
     var buildOverride: GaitBodyBuild?
     var heightCmOverride: Double?
+    var weightKgOverride: Double?
 
     init(
         formRaw: String = "auto",
         buildRaw: String = "auto",
-        heightCmRaw: Double = 0
+        heightCmRaw: Double = 0,
+        weightKgRaw: Double = 0
     ) {
         self.formOverride = formRaw == "auto" ? nil : GaitBodyForm(rawValue: formRaw)
         self.buildOverride = buildRaw == "auto" ? nil : GaitBodyBuild(rawValue: buildRaw)
         self.heightCmOverride = (heightCmRaw.isFinite && heightCmRaw >= 140 && heightCmRaw <= 210)
             ? heightCmRaw
             : nil
+        self.weightKgOverride = (weightKgRaw.isFinite && weightKgRaw >= 35 && weightKgRaw <= 220)
+            ? weightKgRaw
+            : nil
     }
 
     var formRawValue: String { formOverride?.rawValue ?? "auto" }
     var buildRawValue: String { buildOverride?.rawValue ?? "auto" }
     var heightRawValue: Double { heightCmOverride ?? 0 }
+    var weightRawValue: Double { weightKgOverride ?? 0 }
 
     var hasAnyOverride: Bool {
-        formOverride != nil || buildOverride != nil || heightCmOverride != nil
+        formOverride != nil || buildOverride != nil || heightCmOverride != nil || weightKgOverride != nil
     }
 
     mutating func resetToHealthData() {
         formOverride = nil
         buildOverride = nil
         heightCmOverride = nil
+        weightKgOverride = nil
     }
 }
 
@@ -207,9 +215,11 @@ struct ResolvedGaitBodyProfile: Equatable, Sendable {
     let form: GaitBodyForm
     let build: GaitBodyBuild
     let heightCm: Double
+    let weightKg: Double?
     let formIsFromHealth: Bool
     let buildIsFromHealth: Bool
     let heightIsFromHealth: Bool
+    let weightIsFromHealth: Bool
     let hasAnyOverride: Bool
 
     /// Normalized stature in `-1.0 ... +1.0` centered around `170 cm`.
@@ -228,12 +238,26 @@ struct ResolvedGaitBodyProfile: Equatable, Sendable {
 
     var badgeSummaryText: String {
         let cm = Int(heightCm.rounded())
+        if let weightKg {
+            return "\(form.title) · \(cm) cm · \(Self.formatCompactWeight(weightKg)) · \(build.title)"
+        }
         return "\(form.title) · \(cm) cm · \(build.title)"
     }
 
     var compactStageLabel: String {
         let cm = Int(heightCm.rounded())
+        if let weightKg {
+            return "\(form.shortGlyph) \(cm)cm · \(Self.formatCompactWeight(weightKg)) · \(build.title)"
+        }
         return "\(form.shortGlyph) \(cm)cm · \(build.title)"
+    }
+
+    static func formatCompactWeight(_ kg: Double) -> String {
+        let roundedHalf = (kg * 2.0).rounded() / 2.0
+        if abs(roundedHalf - roundedHalf.rounded()) < 0.05 {
+            return "\(Int(roundedHalf.rounded())) kg"
+        }
+        return String(format: "%.1f kg", roundedHalf)
     }
 
     static func formatHeightWithImperial(_ cm: Double) -> String {
@@ -244,22 +268,52 @@ struct ResolvedGaitBodyProfile: Equatable, Sendable {
         return "\(roundedCm) cm (\(feet)'\(inches)\")"
     }
 
+    static func formatWeightWithImperial(_ kg: Double) -> String {
+        let lbs = Int((kg * 2.20462262).rounded())
+        return "\(formatCompactWeight(kg)) (\(lbs) lb)"
+    }
+
     static func resolve(
         detected: DetectedBodyProfile,
         overrides: GaitProfileOverrides
     ) -> ResolvedGaitBodyProfile {
         let resolvedForm = overrides.formOverride ?? detected.sex ?? .neutral
-        let resolvedBuild = overrides.buildOverride ?? detected.inferredBuild ?? .athletic
         let rawHeight = overrides.heightCmOverride ?? detected.heightCm ?? resolvedForm.defaultHeightCm
         let clampedHeight = min(210.0, max(140.0, rawHeight))
+        let resolvedWeight: Double? = (overrides.weightKgOverride ?? detected.weightKg)
+            .map { min(220.0, max(35.0, $0)) }
+
+        // If build is on Auto and user overrode weight/height (or HealthKit lacked BMI),
+        // re-infer build from the effective height + weight so the stencil morphs live.
+        let autoInferredBuild: GaitBodyBuild? = {
+            if overrides.weightKgOverride == nil && overrides.heightCmOverride == nil,
+               let detectedBuild = detected.inferredBuild {
+                return detectedBuild
+            }
+            if let w = resolvedWeight {
+                let eff = DetectedBodyProfile.fromHealthReadings(
+                    sex: resolvedForm,
+                    heightCm: clampedHeight,
+                    weightKg: w,
+                    bmi: nil,
+                    bodyFatRaw: detected.bodyFatPercent
+                )
+                return eff.inferredBuild
+            }
+            return detected.inferredBuild
+        }()
+
+        let resolvedBuild = overrides.buildOverride ?? autoInferredBuild ?? .athletic
 
         return ResolvedGaitBodyProfile(
             form: resolvedForm,
             build: resolvedBuild,
             heightCm: clampedHeight,
+            weightKg: resolvedWeight,
             formIsFromHealth: overrides.formOverride == nil && detected.sex != nil,
-            buildIsFromHealth: overrides.buildOverride == nil && detected.inferredBuild != nil,
+            buildIsFromHealth: overrides.buildOverride == nil && autoInferredBuild != nil,
             heightIsFromHealth: overrides.heightCmOverride == nil && detected.heightCm != nil,
+            weightIsFromHealth: overrides.weightKgOverride == nil && detected.weightKg != nil,
             hasAnyOverride: overrides.hasAnyOverride
         )
     }
@@ -740,6 +794,7 @@ struct GaitBiomechanicsCardView: View {
     @AppStorage(GaitProfileOverrides.formStorageKey) private var formOverrideRaw = "auto"
     @AppStorage(GaitProfileOverrides.buildStorageKey) private var buildOverrideRaw = "auto"
     @AppStorage(GaitProfileOverrides.heightStorageKey) private var heightOverrideCmRaw: Double = 0
+    @AppStorage(GaitProfileOverrides.weightStorageKey) private var weightOverrideKgRaw: Double = 0
     @State private var focusedMetric: GaitMetricKind?
     @State private var isShowingProfileSheet = false
     @State private var selectedSpeedPoint: CardioMetricPoint?
@@ -757,13 +812,15 @@ struct GaitBiomechanicsCardView: View {
                 GaitProfileOverrides(
                     formRaw: formOverrideRaw,
                     buildRaw: buildOverrideRaw,
-                    heightCmRaw: heightOverrideCmRaw
+                    heightCmRaw: heightOverrideCmRaw,
+                    weightKgRaw: weightOverrideKgRaw
                 )
             },
             set: { updated in
                 formOverrideRaw = updated.formRawValue
                 buildOverrideRaw = updated.buildRawValue
                 heightOverrideCmRaw = updated.heightRawValue
+                weightOverrideKgRaw = updated.weightRawValue
             }
         )
     }
@@ -1544,6 +1601,15 @@ struct GaitSilhouetteCanvas: View {
                 at: CGPoint(x: rulerX - 9, y: crownScreenY),
                 anchor: .trailing
             )
+            if let weightKg = bodyProfile.weightKg {
+                context.draw(
+                    Text(ResolvedGaitBodyProfile.formatCompactWeight(weightKg))
+                        .font(.system(size: 8.5, weight: .semibold, design: .rounded))
+                        .foregroundColor(.secondary.opacity(0.85)),
+                    at: CGPoint(x: rulerX - 9, y: crownScreenY + 11.5),
+                    anchor: .trailing
+                )
+            }
 
             // Subtle vertical posture plumb line behind figure
             var plumb = Path()
@@ -2517,6 +2583,64 @@ struct GaitBodyProfileSheet: View {
                     Text("Height & Proportions")
                 }
 
+                Section {
+                    Toggle(
+                        "Use Apple Health Weight",
+                        isOn: Binding(
+                            get: { overrides.weightKgOverride == nil },
+                            set: { useAuto in
+                                withAnimation(AppTheme.Animations.chartUpdate) {
+                                    if useAuto {
+                                        overrides.weightKgOverride = nil
+                                    } else {
+                                        overrides.weightKgOverride = detected.weightKg ?? 72.0
+                                    }
+                                }
+                            }
+                        )
+                    )
+
+                    if let customKg = overrides.weightKgOverride {
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack {
+                                Text("Custom Weight")
+                                    .font(.subheadline)
+                                Spacer()
+                                Text(ResolvedGaitBodyProfile.formatWeightWithImperial(customKg))
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundColor(AppTheme.Colors.teal)
+                                    .monospacedDigit()
+                            }
+                            Slider(
+                                value: Binding(
+                                    get: { customKg },
+                                    set: { overrides.weightKgOverride = ($0 * 2.0).rounded() / 2.0 }
+                                ),
+                                in: 35...200,
+                                step: 0.5
+                            )
+                            .tint(AppTheme.Colors.teal)
+                        }
+                    } else {
+                        HStack {
+                            Text("Active Weight")
+                                .foregroundColor(.secondary)
+                            Spacer()
+                            if let weightKg = resolved.weightKg {
+                                Text(ResolvedGaitBodyProfile.formatWeightWithImperial(weightKg))
+                                    .fontWeight(.medium)
+                                    .monospacedDigit()
+                            } else {
+                                Text("Not recorded")
+                                    .font(.subheadline)
+                                    .foregroundColor(.secondary)
+                            }
+                        }
+                    }
+                } header: {
+                    Text("Weight")
+                }
+
                 if overrides.hasAnyOverride {
                     Section {
                         Button("Reset All to Apple Health") {
@@ -2545,6 +2669,7 @@ struct GaitBodyProfileSheet: View {
         var parts: [String] = []
         if let sex = detected.sex { parts.append(sex.title) }
         if let h = detected.heightCm { parts.append("\(Int(h.rounded())) cm") }
+        if let w = detected.weightKg { parts.append(ResolvedGaitBodyProfile.formatCompactWeight(w)) }
         if let b = detected.inferredBuild { parts.append("\(b.title) build") }
         if parts.isEmpty {
             return "No biological sex, height, or weight found in Apple Health yet — using defaults until set or overridden."

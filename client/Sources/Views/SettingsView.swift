@@ -8,6 +8,7 @@ struct SettingsView: View {
     @AppStorage(GaitProfileOverrides.formStorageKey) private var gaitFormRaw = "auto"
     @AppStorage(GaitProfileOverrides.buildStorageKey) private var gaitBuildRaw = "auto"
     @AppStorage(GaitProfileOverrides.heightStorageKey) private var gaitHeightRaw: Double = 0
+    @AppStorage(GaitProfileOverrides.weightStorageKey) private var gaitWeightRaw: Double = 0
     @EnvironmentObject private var serverDiscoveryManager: ServerDiscoveryManager
     @EnvironmentObject private var healthQueryManager: HealthQueryManager
     @EnvironmentObject private var syncEngine: SyncEngine
@@ -312,13 +313,15 @@ struct SettingsView: View {
                 GaitProfileOverrides(
                     formRaw: gaitFormRaw,
                     buildRaw: gaitBuildRaw,
-                    heightCmRaw: gaitHeightRaw
+                    heightCmRaw: gaitHeightRaw,
+                    weightKgRaw: gaitWeightRaw
                 )
             },
             set: { updated in
                 gaitFormRaw = updated.formRawValue
                 gaitBuildRaw = updated.buildRawValue
                 gaitHeightRaw = updated.heightRawValue
+                gaitWeightRaw = updated.weightRawValue
             }
         )
     }
