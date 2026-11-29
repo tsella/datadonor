@@ -2562,4 +2562,91 @@ final class StateMachineRegressionTests: XCTestCase {
         XCTAssertEqual(weekSummary.workoutCount, 7)
         XCTAssertEqual(weekSummary.averageWorkoutSecondsPerDay ?? 0, 35 * 60, accuracy: 1)
     }
+
+    func testExtensionModelsDecodingAndOfflineSnapshotCache() throws {
+        let dexaJSON = """
+        {
+          "extension_id": "dexa",
+          "scan_count": 2,
+          "regional_noise_floor_kg": 0.4,
+          "latest": {
+            "id": "2026-11-12",
+            "scan_date": "2026-11-12",
+            "machine_model": "FitPal Horizon Wi",
+            "weight_kg": 88.61,
+            "fat_pct": 18.1,
+            "fat_kg": 16.08,
+            "lean_soft_tissue_kg": 69.28,
+            "bmc_kg": 3.25,
+            "fat_free_mass_kg": 72.53,
+            "bmd_g_cm2": 1.288,
+            "t_score": 1.4,
+            "vat_area_cm2": 74.0
+          },
+          "deltas": {
+            "prior_scan_date": "2026-08-06",
+            "d_weight_kg": -4.29,
+            "d_fat_kg": -3.36,
+            "d_lean_kg": -0.93,
+            "d_fat_pct": -2.8,
+            "d_bmd_g_cm2": -0.032,
+            "bmd_change_significant": true,
+            "pct_loss_from_fat": 78.3
+          },
+          "regions": [
+            { "region": "trunk", "label": "Trunk", "fat_kg": 7.97, "fat_free_mass_kg": 34.63, "region_fat_pct": 18.7, "d_fat_kg": -2.25, "d_fat_free_mass_kg": -0.95, "fat_delta_significant": true, "ffm_delta_significant": true }
+          ],
+          "weight_at_15pct_kg": 85.33,
+          "bia_calibration": {
+            "latest_scale_day": "2026-11-28",
+            "latest_scale_source": "Withings",
+            "latest_bia_pct": 21.1,
+            "calibrated_fat_pct": 17.7,
+            "latest_offset_pp": -3.42,
+            "is_extrapolated": true
+          }
+        }
+        """
+        let dexa = try JSONDecoder().decode(DexaSummaryResponse.self, from: Data(dexaJSON.utf8))
+        XCTAssertEqual(dexa.scanCount, 2)
+        XCTAssertEqual(dexa.deltas?.pctLossFromFat, 78.3)
+        XCTAssertEqual(dexa.biaCalibration?.calibratedFatPct, 17.7)
+        XCTAssertTrue(dexa.regions.first?.fatDeltaSignificant ?? false)
+
+        let bloodJSON = """
+        {
+          "extension_id": "blood-tests",
+          "panel_count": 36,
+          "marker_count": 95,
+          "result_count": 756,
+          "latest_panel_date": "2026-11-03",
+          "tracked_markers": [
+            {
+              "code": "hs_crp",
+              "name": "hs-CRP",
+              "category": "inflammation",
+              "unit": "mg/L",
+              "directionality": "lower_better",
+              "latest_value": 0.5,
+              "qualifier": "<",
+              "display_value": "<0.5",
+              "panel_date": "2026-11-03",
+              "source": "Rythm",
+              "unit_verified": true,
+              "lab_ref_low": 0.0,
+              "lab_ref_high": 3.0,
+              "optimal_low": 0.0,
+              "optimal_high": 0.5,
+              "computed_band": "censored",
+              "delta_vs_prior": null,
+              "history": []
+            }
+          ],
+          "available_markers": []
+        }
+        """
+        let blood = try JSONDecoder().decode(BloodTestsSummaryResponse.self, from: Data(bloodJSON.utf8))
+        XCTAssertEqual(blood.trackedMarkers.first?.qualifier, "<")
+        XCTAssertEqual(blood.trackedMarkers.first?.computedBand, "censored")
+    }
 }

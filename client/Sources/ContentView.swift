@@ -68,6 +68,7 @@ struct ContentView: View {
     @AppStorage(DashboardCardPreferences.orderStorageKey) private var cardOrderRaw = DashboardCardPreferences.defaultOrderRaw
 
     @StateObject private var vitalsStore = HealthVitalsStore()
+    @StateObject private var extensionStore = ExtensionStore()
     @State private var showSplash = true
     @State private var isShowingCardPicker = false
     @State private var connectionStatus: ServerConnectionStatus = .discovering
@@ -109,12 +110,16 @@ struct ContentView: View {
                         )
                         .padding(.horizontal, AppTheme.Layout.screenHorizontalPadding)
 
-                        if visibleCards.isEmpty {
+                        if visibleCards.isEmpty && extensionStore.visibleExtensions.isEmpty {
                             emptyCustomDeckCard
                                 .padding(.horizontal, AppTheme.Layout.screenHorizontalPadding)
                         } else {
                             ForEach(visibleCards) { cardKind in
                                 dashboardCardView(for: cardKind)
+                                    .padding(.horizontal, AppTheme.Layout.screenHorizontalPadding)
+                            }
+                            ForEach(extensionStore.visibleExtensions) { ext in
+                                extensionCardView(for: ext)
                                     .padding(.horizontal, AppTheme.Layout.screenHorizontalPadding)
                             }
                         }
@@ -140,7 +145,10 @@ struct ContentView: View {
             .navigationTitle("")
             .navigationBarHidden(true)
             .sheet(isPresented: $isShowingCardPicker) {
-                DashboardCardPickerSheet(preferences: cardPreferencesBinding)
+                DashboardCardPickerSheet(
+                    preferences: cardPreferencesBinding,
+                    extensionStore: extensionStore
+                )
                     .presentationDetents([.medium, .large])
             }
             .task {
@@ -187,6 +195,12 @@ struct ContentView: View {
             }
             .onChange(of: serverDiscoveryManager.activeServerURL) { _, newURL in
                 refreshConnectionStatus(autoSyncIfConnected: newURL != nil)
+                refreshExtensionsIfPossible()
+            }
+            .onChange(of: connectionStatus) { _, status in
+                if case .connected = status {
+                    refreshExtensionsIfPossible()
+                }
             }
             .onChange(of: healthQueryManager.isSyncing) { _, isSyncing in
                 if !isSyncing {
@@ -236,6 +250,52 @@ struct ContentView: View {
     }
 
     // MARK: - Subviews
+
+    private func refreshExtensionsIfPossible() {
+        let apiKey = ServerResolver.loadApiKey()
+        guard let url = ServerResolver.resolve(override: customServerURL, discovered: serverDiscoveryManager.activeServerURL),
+              !apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            return
+        }
+        Task {
+            await extensionStore.refresh(serverURL: url, apiKey: apiKey, syncEngine: syncEngine)
+        }
+    }
+
+    @ViewBuilder
+    private func extensionCardView(for ext: ExtensionDescriptor) -> some View {
+        switch ext.id {
+        case "dexa":
+            if let summary = extensionStore.dexaSummary {
+                DexaBodyCompositionCardView(summary: summary)
+            }
+        case "blood-tests":
+            if let summary = extensionStore.bloodTestsSummary {
+                BiomarkerTrackerCardView(
+                    summary: summary,
+                    extensionStore: extensionStore,
+                    onRefreshRequested: { refreshExtensionsIfPossible() }
+                )
+            }
+        case "nutrition":
+            if let summary = extensionStore.nutritionSummary {
+                NutritionCardView(summary: summary) { payload in
+                    let apiKey = ServerResolver.loadApiKey()
+                    guard let url = ServerResolver.resolve(override: customServerURL, discovered: serverDiscoveryManager.activeServerURL) else {
+                        return false
+                    }
+                    return await extensionStore.quickLogMeal(
+                        serverURL: url,
+                        apiKey: apiKey,
+                        syncEngine: syncEngine,
+                        request: payload
+                    )
+                }
+            }
+        default:
+            EmptyView()
+        }
+    }
 
     @ViewBuilder
     private func dashboardCardView(for kind: DashboardCardKind) -> some View {

@@ -40,6 +40,11 @@
 		DD7E57000000000000000001 /* StateMachineRegressionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = DD7E57000000000000000003 /* StateMachineRegressionTests.swift */; };
 		F0228F882331253AC6191A19 /* DataDonorLogger.swift in Sources */ = {isa = PBXBuildFile; fileRef = B871FF1D06DC360984B8B117 /* DataDonorLogger.swift */; };
 		F3C2BB7BAAC6F69B8530607E /* NotificationManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = 888D8220FCE0DF54E65F5D58 /* NotificationManager.swift */; };
+		E7946C1DB9AB0B761B42E001 /* ExtensionModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = E7C75D75B020EABE31D3E001 /* ExtensionModels.swift */; };
+		E7946C1DB9AB0B761B42E002 /* ExtensionStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = E7C75D75B020EABE31D3E002 /* ExtensionStore.swift */; };
+		E7946C1DB9AB0B761B42E003 /* DexaBodyCompositionCardView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E7C75D75B020EABE31D3E003 /* DexaBodyCompositionCardView.swift */; };
+		E7946C1DB9AB0B761B42E004 /* BiomarkerTrackerCardView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E7C75D75B020EABE31D3E004 /* BiomarkerTrackerCardView.swift */; };
+		E7946C1DB9AB0B761B42E005 /* NutritionCardView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E7C75D75B020EABE31D3E005 /* NutritionCardView.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -88,6 +93,11 @@
 		DDC2BE44061E01864982FC3E /* HealthQueryManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HealthQueryManager.swift; sourceTree = "<group>"; };
 		EEDABAD12BF5B43F630B560A /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		F9198FDC42B25ACCE2CD5E18 /* DataDonorApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DataDonorApp.swift; sourceTree = "<group>"; };
+		E7C75D75B020EABE31D3E001 /* ExtensionModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ExtensionModels.swift; sourceTree = "<group>"; };
+		E7C75D75B020EABE31D3E002 /* ExtensionStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ExtensionStore.swift; sourceTree = "<group>"; };
+		E7C75D75B020EABE31D3E003 /* DexaBodyCompositionCardView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DexaBodyCompositionCardView.swift; sourceTree = "<group>"; };
+		E7C75D75B020EABE31D3E004 /* BiomarkerTrackerCardView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BiomarkerTrackerCardView.swift; sourceTree = "<group>"; };
+		E7C75D75B020EABE31D3E005 /* NutritionCardView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NutritionCardView.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXGroup section */
@@ -114,6 +124,9 @@
 				41C75D75B020EABE31D365B6 /* GaitBiomechanicsCardView.swift */,
 				41C75D75B020EABE31D365BA /* PeriodComparisonControls.swift */,
 				41C75D75B020EABE31D365BC /* DashboardCardPickerView.swift */,
+				E7C75D75B020EABE31D3E005 /* NutritionCardView.swift */,
+				E7C75D75B020EABE31D3E004 /* BiomarkerTrackerCardView.swift */,
+				E7C75D75B020EABE31D3E003 /* DexaBodyCompositionCardView.swift */,
 				AB5214F6C8D7802B7C6AE774 /* LogViewer.swift */,
 				93758C072125F4884F24FA0D /* QRScannerView.swift */,
 				7443C994A99D979FE01BD8AD /* SettingsView.swift */,
@@ -158,6 +171,7 @@
 				A1B2C3D40000000000000011 /* ServerResolver.swift */,
 				A1B2C3D40000000000000012 /* ServerTrustStore.swift */,
 				B5A65ED0883FB0D15D811CB1 /* SyncEngine.swift */,
+				E7C75D75B020EABE31D3E002 /* ExtensionStore.swift */,
 			);
 			path = Managers;
 			sourceTree = "<group>";
@@ -166,6 +180,7 @@
 			isa = PBXGroup;
 			children = (
 				43AA60B52B0FE33DA4F10BEE /* HealthDataPayload.swift */,
+				E7C75D75B020EABE31D3E001 /* ExtensionModels.swift */,
 				41C75D75B020EABE31D365B8 /* TimePeriodComparison.swift */,
 			);
 			path = Models;
@@ -296,6 +311,11 @@
 				27946C1DB9AB0B761B422015 /* TimePeriodComparison.swift in Sources */,
 				27946C1DB9AB0B761B422017 /* PeriodComparisonControls.swift in Sources */,
 				27946C1DB9AB0B761B422019 /* DashboardCardPickerView.swift in Sources */,
+				E7946C1DB9AB0B761B42E005 /* NutritionCardView.swift in Sources */,
+				E7946C1DB9AB0B761B42E004 /* BiomarkerTrackerCardView.swift in Sources */,
+				E7946C1DB9AB0B761B42E003 /* DexaBodyCompositionCardView.swift in Sources */,
+				E7946C1DB9AB0B761B42E002 /* ExtensionStore.swift in Sources */,
+				E7946C1DB9AB0B761B42E001 /* ExtensionModels.swift in Sources */,
 				27946C1DB9AB0B761B422007 /* AppTheme.swift in Sources */,
 				27946C1DB9AB0B761B422009 /* HealthVitalsStore.swift in Sources */,
 				01B8EB4DB03B21A8C48DDE28 /* DataDonorApp.swift in Sources */,

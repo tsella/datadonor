@@ -370,6 +370,28 @@ class SyncEngine: NSObject, URLSessionDelegate, ObservableObject, URLSessionTask
         return request
     }
 
+    /// Performs a pinned-TLS authenticated JSON/binary request against the paired server
+    /// (used by the Extension API client so all traffic shares `ServerTrustStore` pinning).
+    func performAuthorizedRequest(
+        url: URL,
+        method: String = "GET",
+        apiKey: String,
+        body: Data? = nil,
+        timeout: TimeInterval = 15
+    ) async throws -> (Data, HTTPURLResponse) {
+        var request = makeRequest(url: url, method: method, apiKey: apiKey)
+        request.timeoutInterval = timeout
+        if let body {
+            request.httpBody = body
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        }
+        let (data, response) = try await ephemeralSession.data(for: request)
+        guard let http = response as? HTTPURLResponse else {
+            throw URLError(.badServerResponse)
+        }
+        return (data, http)
+    }
+
     func fetchServerCheckpoint(serverURL: URL, apiKey: String, deviceId: String, timeout: TimeInterval = 15) async throws -> (checkpoints: [String: String], totalRecords: Int)? {
         let url = serverURL.appendingPathComponent("/api/v1/health-sync/checkpoint")
         var request = makeRequest(url: url, method: "GET", apiKey: apiKey, deviceId: deviceId)

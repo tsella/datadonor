@@ -6,6 +6,7 @@ const Bonjour = require('bonjour-service');
 const { loadConfig } = require('./configManager');
 const logger = require('./logger');
 const { getDb } = require('./db');
+const { createExtensionRegistry } = require('./extensions/registry');
 
 const config = loadConfig();
 
@@ -695,6 +696,9 @@ async function shutdown(signal) {
         }
         await fastify.close();
         await dbQueue;
+        if (extensionRegistry) {
+            await extensionRegistry.closeAll();
+        }
         const db = await getDb();
         await db.close();
     } catch (err) {
@@ -706,12 +710,22 @@ async function shutdown(signal) {
 process.on('SIGINT', () => shutdown('SIGINT'));
 process.on('SIGTERM', () => shutdown('SIGTERM'));
 
+let extensionRegistry = null;
+
 // Start Server
 const start = async () => {
     try {
         // Fail fast with the real error if migrations couldn't run, rather than serving
         // 500s from every handler.
         await getDb();
+
+        extensionRegistry = await createExtensionRegistry({
+            config,
+            baseDir: __dirname,
+            getCoreDb: getDb,
+            logger,
+        });
+        extensionRegistry.registerRoutes(fastify);
 
         await fastify.listen({ port: config.server.port, host: config.server.host });
         logger.info(`🚀 DataDonor Fastify HTTPS Server running on https://${config.server.host}:${config.server.port}`);

@@ -13,6 +13,26 @@
   "database": {
     "path": "./data/datadonor.sqlite"
   },
+  "extensions": {
+    "dexa": {
+      "enabled": false,
+      "database": "./data/health_extensions.sqlite",
+      "mode": "readwrite",
+      "artifacts_dir": "./data/artifacts/dexa"
+    },
+    "blood-tests": {
+      "enabled": false,
+      "database": "./data/health_extensions.sqlite",
+      "mode": "readwrite",
+      "artifacts_dir": "./data/artifacts/blood-tests"
+    },
+    "nutrition": {
+      "enabled": false,
+      "database": "./data/health_extensions.sqlite",
+      "mode": "readwrite",
+      "artifacts_dir": "./data/artifacts/nutrition"
+    }
+  },
   "logging": {
     "level": "info",
     "retention_days": 7

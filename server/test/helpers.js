@@ -55,7 +55,7 @@ function ensureCerts(dir) {
   return { key, cert };
 }
 
-function writeConfig(dir, { port, dbFile, limits }) {
+function writeConfig(dir, { port, dbFile, limits, extensions }) {
   const certs = ensureCerts(dir);
   const config = {
     server: {
@@ -68,6 +68,7 @@ function writeConfig(dir, { port, dbFile, limits }) {
     logging: { level: 'warn', retention_days: 1 },
   };
   if (limits) config.limits = limits;
+  if (extensions) config.extensions = extensions;
 
   const file = path.join(dir, 'config.json');
   fs.writeFileSync(file, JSON.stringify(config, null, 2));
@@ -126,11 +127,11 @@ async function waitReady(port, child, timeoutMs = 15000) {
 }
 
 /** Start the server on a throwaway config. Returns handles plus a stop(). */
-async function startServer({ limits } = {}) {
+async function startServer({ limits, extensions } = {}) {
   const dir = tempDir();
   const port = await freePort();
   const dbFile = path.join(dir, 'datadonor.sqlite');
-  const { file } = writeConfig(dir, { port, dbFile, limits });
+  const { file } = writeConfig(dir, { port, dbFile, limits, extensions });
 
   const child = spawn(process.execPath, [APP], {
     env: {
