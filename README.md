@@ -1,25 +1,25 @@
 <div align="center">
 
-<img src="client/Sources/Assets.xcassets/Logo.imageset/Logo.png" alt="DataDonor Logo" width="108" />
+<img src="client/Sources/Assets.xcassets/Logo.imageset/Logo.png" alt="OwnSoma Logo" width="108" />
 
-# DataDonor
+# OwnSoma
 
 **Own every heartbeat. Self-hosted Apple HealthKit telemetry, on-device biometric intelligence, and zero-cloud background sync.**
 
 <p>
-  <a href="https://github.com/tsella/datadonor/actions/workflows/ci.yml">
-    <img src="https://img.shields.io/github/actions/workflow/status/tsella/datadonor/ci.yml?branch=main&style=flat-square&logo=githubactions&logoColor=white&label=CI" alt="CI Status" />
+  <a href="https://github.com/tsella/ownsoma/actions/workflows/ci.yml">
+    <img src="https://img.shields.io/github/actions/workflow/status/tsella/ownsoma/ci.yml?branch=main&style=flat-square&logo=githubactions&logoColor=white&label=CI" alt="CI Status" />
   </a>
   <img src="https://img.shields.io/badge/iOS_App-v1.9-0A9F91?style=flat-square&logo=apple&logoColor=white" alt="iOS App v1.9" />
   <img src="https://img.shields.io/badge/iOS-17.0+-1C1C1E?style=flat-square&logo=ios&logoColor=white" alt="iOS 17.0+" />
   <a href="LICENSE">
-    <img src="https://img.shields.io/github/license/tsella/datadonor?style=flat-square&color=4E5C9E" alt="MIT License" />
+    <img src="https://img.shields.io/github/license/tsella/ownsoma?style=flat-square&color=4E5C9E" alt="MIT License" />
   </a>
-  <a href="https://github.com/tsella/datadonor/commits/main">
-    <img src="https://img.shields.io/github/last-commit/tsella/datadonor?style=flat-square&color=DF6B53" alt="Last Commit" />
+  <a href="https://github.com/tsella/ownsoma/commits/main">
+    <img src="https://img.shields.io/github/last-commit/tsella/ownsoma?style=flat-square&color=DF6B53" alt="Last Commit" />
   </a>
-  <a href="https://github.com/tsella/datadonor/stargazers">
-    <img src="https://img.shields.io/github/stars/tsella/datadonor?style=flat-square&logo=github&color=D2A35B" alt="GitHub Stars" />
+  <a href="https://github.com/tsella/ownsoma/stargazers">
+    <img src="https://img.shields.io/github/stars/tsella/ownsoma?style=flat-square&logo=github&color=D2A35B" alt="GitHub Stars" />
   </a>
 </p>
 
@@ -32,7 +32,7 @@
 </p>
 
 <p>
-  <a href="#why-datadonor">Why DataDonor?</a> •
+  <a href="#why-ownsoma">Why OwnSoma?</a> •
   <a href="#on-device-vitals-dashboard">On-Device Vitals</a> •
   <a href="#architecture">Architecture</a> •
   <a href="#supported-healthkit-metrics">57+ Metrics</a> •
@@ -43,15 +43,18 @@
 
 </div>
 
+> [!NOTE]
+> **Formerly DataDonor:** This project has been renamed from **DataDonor** to **OwnSoma** (*own* + *soma*, the body) to reflect its core principle—your biometrics belong strictly to you, never donated or locked in someone else's cloud. Existing `github.com/tsella/datadonor` links redirect automatically, and wire/storage identifiers (`_datadonor._tcp`, `datadonor.sqlite`, `DATADONOR_CONFIG`, `la.tsel.datadonor.*`) remain backwards-compatible for existing self-hosted installs.
+
 ---
 
-## Why DataDonor?
+## Why OwnSoma?
 
 Your Apple Watch and iPhone collect some of the richest longitudinal biometric data you will ever generate — heart rate, HRV, sleep stages, sleeping wrist temperature, VO₂ max, workouts, TDEE, and gait dynamics — yet Apple Health locks it behind manual multi-gigabyte XML exports or third-party cloud subscriptions.
 
-**DataDonor breaks your biometrics out of the silo without ever touching the cloud.**
+**OwnSoma breaks your biometrics out of the silo without ever touching the cloud.**
 
-It pairs a native **SwiftUI iOS app** with a lightweight **local Fastify + SQLite ingest server** and a **read-only web dashboard**. Once paired over your LAN with a single QR code scan, DataDonor silently streams incremental HealthKit deltas in the background into an open SQLite database you own forever — ready for Python notebooks, Grafana, custom dashboards, or local AI/LLM health analysis — while giving you a fast, calm, on-device vitals dashboard right on your iPhone.
+It pairs a native **SwiftUI iOS app** with a lightweight **local Fastify + SQLite ingest server**, an optional **self-describing Extension API** ([`docs/EXTENSION_API_SPEC.md`](docs/EXTENSION_API_SPEC.md)), and a **read-only web dashboard**. Once paired over your LAN with a single QR code scan, OwnSoma silently streams incremental HealthKit deltas in the background into an open SQLite database you own forever — ready for Python notebooks, Grafana, custom dashboards, or local AI/LLM health analysis — while giving you a fast, calm, on-device vitals dashboard right on your iPhone.
 
 ### Built For
 - **Self-Hosters & Homelab Builders** who want local-first telemetry on a Raspberry Pi, Mac Mini, or NAS with zero cloud dependencies.
@@ -63,13 +66,13 @@ It pairs a native **SwiftUI iOS app** with a lightweight **local Fastify + SQLit
 
 ## On-Device Vitals Dashboard
 
-DataDonor isn't just a headless uploader — the iOS client (`v1.9`) ships with a fast, offline-first biometric dashboard powered by **Swift Charts**, **off-MainActor aggregation**, and **device-lock encrypted snapshot caching** (`NSFileProtectionComplete`):
+OwnSoma isn't just a headless uploader — the iOS client (`v1.9`) ships with a fast, offline-first biometric dashboard powered by **Swift Charts**, **off-MainActor aggregation**, and **device-lock encrypted snapshot caching** (`NSFileProtectionComplete`):
 
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/images/vitals-strip-dark.png" />
     <source media="(prefers-color-scheme: light)" srcset="docs/images/vitals-strip-light.png" />
-    <img src="docs/images/vitals-strip-light.png" alt="DataDonor On-Device Vitals Cards — Heart Rate, Sleep, Readiness, Energy, Overnight Vitals, Cardio Fitness, and Gait &amp; Biomechanics" width="100%" />
+    <img src="docs/images/vitals-strip-light.png" alt="OwnSoma On-Device Vitals Cards — Heart Rate, Sleep, Readiness, Energy, Overnight Vitals, Cardio Fitness, and Gait &amp; Biomechanics" width="100%" />
   </picture>
 </p>
 
@@ -91,7 +94,7 @@ DataDonor isn't just a headless uploader — the iOS client (`v1.9`) ships with 
 ```mermaid
 flowchart LR
     AW["Apple Watch / iPhone"] --> HK["Apple HealthKit<br/>(57+ Data Types)"]
-    HK --> IOS["DataDonor iOS App<br/>(SwiftUI + Swift Charts)<br/>• Encrypted Vitals Cache<br/>• 4-Path Background Sync<br/>• mDNS + TLS Cert Pinning"]
+    HK --> IOS["OwnSoma iOS App<br/>(SwiftUI + Swift Charts)<br/>• Encrypted Vitals Cache<br/>• 4-Path Background Sync<br/>• mDNS + TLS Cert Pinning"]
     IOS -- "Gzipped HTTPS JSON<br/>Bearer API Key + Pinned TLS" --> SRV["Fastify Ingest Server<br/>(server/)<br/>• Idempotent Upserts<br/>• Checkpoint Reconciliation<br/>• Bonjour (_datadonor._tcp)"]
     SRV --> DB[("SQLite Archive<br/>(Local Disk)")]
     DB -- "OPEN_READONLY" --> DASH["Read-Only Web Dashboard<br/>(dashboard/)"]
@@ -114,7 +117,7 @@ data_analysis_examples.md  Python & Pandas recipes for plotting HR overlaid with
 
 ## Supported HealthKit Metrics
 
-DataDonor extracts **57 HealthKit data types** (48 quantity series, 8 category streams, plus structured workouts) with standardized units and idempotent checkpoint syncing:
+OwnSoma extracts **57 HealthKit data types** (48 quantity series, 8 category streams, plus structured workouts) with standardized units and idempotent checkpoint syncing:
 
 | Category | Metrics Included |
 | --- | --- |
@@ -165,7 +168,7 @@ Skip typing long API keys on your phone:
 cd server && npm run qr
 ```
 
-1. DataDonor automatically discovers your server on your LAN via Bonjour (`_datadonor._tcp`).
+1. OwnSoma automatically discovers your server on your LAN via Bonjour (`_datadonor._tcp`).
 2. Approve the discovered server in the app (this pins its TLS public key).
 3. Open **Settings** in the app, tap the **QR icon** next to the API Key field, and scan the terminal QR code.
 
@@ -173,7 +176,7 @@ cd server && npm run qr
 
 ## Background Sync Engine
 
-iOS aggressively throttles background networking, so DataDonor combines **four coordinated wake paths** (fastest first) and backs them with deterministic state machines documented in [`STATE_MACHINES.md`](STATE_MACHINES.md):
+iOS aggressively throttles background networking, so OwnSoma combines **four coordinated wake paths** (fastest first) and backs them with deterministic state machines documented in [`STATE_MACHINES.md`](STATE_MACHINES.md):
 
 1. **Synchronous Multi-Type `HKObserverQuery` (`.immediate`)** — Registered inside `didFinishLaunchingWithOptions` across high-priority vitals (HR, steps, active energy, RHR, HRV, sleep, workouts, body mass, SpO₂, respiratory rate, blood pressure, glucose, nutrition, mindfulness, cycle). Syncs newly arrived types first, then opportunistically runs a batched full-catalog sweep if due (30+ min) or if an earlier wake was deferred while locked or away from home.
 2. **Unlock Catch-Up (`protectedDataDidBecomeAvailableNotification`)** — Drains any locked-device deferred sync the instant you unlock your iPhone while the process is resident.
@@ -233,7 +236,7 @@ xcodebuild test -project client/DataDonor.xcodeproj -scheme DataDonor \
 - **Read-Only Consumer Isolation** — The web dashboard never holds write handles to your archive.
 
 > [!IMPORTANT]
-> **Self-Hosting Responsibility:** DataDonor extracts sensitive personal, medical, and biometric telemetry from Apple's sandbox and sends it to your own infrastructure. **Securing your server is entirely your responsibility** — keep it firewalled on a private LAN/VPN, encrypt disks at rest, and protect your API key and TLS private keys. The authors are not responsible for data leaks or breaches once data leaves the iOS sandbox.
+> **Self-Hosting Responsibility:** OwnSoma extracts sensitive personal, medical, and biometric telemetry from Apple's sandbox and sends it to your own infrastructure. **Securing your server is entirely your responsibility** — keep it firewalled on a private LAN/VPN, encrypt disks at rest, and protect your API key and TLS private keys. The authors are not responsible for data leaks or breaches once data leaves the iOS sandbox.
 
 ---
 

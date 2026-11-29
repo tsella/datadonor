@@ -1,6 +1,6 @@
-# DataDonor Extension API Specification (Protocol v1.0)
+# OwnSoma Extension API Specification (Protocol v1.0)
 
-This specification defines how optional, user-configured datasources plug into the DataDonor Fastify server and expose their schema, summaries, and read/write endpoints to clients (such as the DataDonor iOS app, web dashboard, or local scripts).
+This specification defines how optional, user-configured datasources plug into the OwnSoma Fastify server and expose their schema, summaries, and read/write endpoints to clients (such as the OwnSoma iOS app, web dashboard, or local scripts).
 
 Extensions are **opt-in**: if no extensions are configured in `server/config.json` (or if a read-only datasource file does not exist), `/api/v1/extensions` returns an empty list and core HealthKit syncing operates unchanged.
 

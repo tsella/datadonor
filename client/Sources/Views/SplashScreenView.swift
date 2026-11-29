@@ -160,7 +160,7 @@ struct SplashScreenView: View {
             triggerDismiss()
         }
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("Loading DataDonor")
+        .accessibilityLabel("Loading OwnSoma")
     }
 
     // MARK: - Animated 120Hz Path
@@ -245,7 +245,7 @@ struct SplashScreenView: View {
 
     private func brandWordmark(t: Double) -> some View {
         VStack(spacing: 10) {
-            Text("DataDonor")
+            Text("OwnSoma")
                 .font(.system(size: 33, weight: .bold, design: .rounded))
                 .tracking(textAppeared ? 0.2 : 4.0)
                 .foregroundColor(AppTheme.Colors.splashTitlePrimary)

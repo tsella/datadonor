@@ -1,6 +1,6 @@
-# DataDonor: Server Implementation Specification
+# OwnSoma: Server Implementation Specification
 
-This document provides the technical requirements for building the backend server (on your Linux machine) that will receive Apple Health data from the DataDonor iOS application.
+This document provides the technical requirements for building the backend server (on your Linux machine) that will receive Apple Health data from the OwnSoma iOS application.
 
 ## 1. Network Discovery (mDNS / Bonjour)
 

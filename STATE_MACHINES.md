@@ -1,6 +1,6 @@
-# DataDonor State Machines & Reliability Audit
+# OwnSoma State Machines & Reliability Audit
 
-This document catalogs every explicit and implicit state machine in DataDonor (`client/` iOS app and `server/` Fastify ingest service), their states, invariants, transition tables, and confirmed reachable invalid states/transitions (including under retries, cancellation, clock skew, and concurrency).
+This document catalogs every explicit and implicit state machine in OwnSoma (`client/` iOS app and `server/` Fastify ingest service), their states, invariants, transition tables, and confirmed reachable invalid states/transitions (including under retries, cancellation, clock skew, and concurrency).
 
 Issues are prioritized by impact and tracked to resolution with regression tests in `client/Tests/StateMachineRegressionTests.swift` and `server/test/`.
 

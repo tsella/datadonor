@@ -1,6 +1,6 @@
 # Data Analysis Examples
 
-Since DataDonor stores all collected Apple Health data into a local SQLite database (`server/data/datadonor.sqlite`), you have full freedom to extract, analyze, and visualize your health metrics using whatever data science tools you prefer.
+Since OwnSoma stores all collected Apple Health data into a local SQLite database (`server/data/datadonor.sqlite`), you have full freedom to extract, analyze, and visualize your health metrics using whatever data science tools you prefer.
 
 Below is a complete Python example that demonstrates how to:
 1. Connect to the SQLite database.
@@ -28,7 +28,7 @@ import matplotlib.dates as mdates
 import pytz
 from datetime import timedelta
 
-# 1. Connect to the DataDonor SQLite Database
+# 1. Connect to the OwnSoma SQLite Database
 db_path = "server/data/datadonor.sqlite"
 conn = sqlite3.connect(db_path)
 

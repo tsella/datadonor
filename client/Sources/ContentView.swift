@@ -380,7 +380,7 @@ struct ContentView: View {
                     .clipShape(RoundedRectangle(cornerRadius: AppTheme.Layout.chipCornerRadius, style: .continuous))
                     .shadow(color: AppTheme.Colors.cardShadow, radius: 4, x: 0, y: 2)
 
-                Text("DataDonor")
+                Text("OwnSoma")
                     .font(.system(size: 26, weight: .bold, design: .rounded))
                     .foregroundColor(.primary)
 
