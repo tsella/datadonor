@@ -1,6 +1,10 @@
 <div align="center">
 
-<img src="client/Sources/Assets.xcassets/Logo.imageset/Logo.png" alt="OwnSoma Logo" width="108" />
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="client/Sources/Assets.xcassets/Logo.imageset/Logo-Dark.png" />
+  <source media="(prefers-color-scheme: light)" srcset="client/Sources/Assets.xcassets/Logo.imageset/Logo.png" />
+  <img src="client/Sources/Assets.xcassets/Logo.imageset/Logo.png" alt="OwnSoma Logo" width="108" />
+</picture>
 
 # OwnSoma
 
