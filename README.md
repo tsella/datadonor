@@ -10,7 +10,7 @@
   <a href="https://github.com/tsella/datadonor/actions/workflows/ci.yml">
     <img src="https://img.shields.io/github/actions/workflow/status/tsella/datadonor/ci.yml?branch=main&style=flat-square&logo=githubactions&logoColor=white&label=CI" alt="CI Status" />
   </a>
-  <img src="https://img.shields.io/badge/iOS_App-v1.8.1-0A9F91?style=flat-square&logo=apple&logoColor=white" alt="iOS App v1.8.1" />
+  <img src="https://img.shields.io/badge/iOS_App-v1.9-0A9F91?style=flat-square&logo=apple&logoColor=white" alt="iOS App v1.9" />
   <img src="https://img.shields.io/badge/iOS-17.0+-1C1C1E?style=flat-square&logo=ios&logoColor=white" alt="iOS 17.0+" />
   <a href="LICENSE">
     <img src="https://img.shields.io/github/license/tsella/datadonor?style=flat-square&color=4E5C9E" alt="MIT License" />
@@ -63,7 +63,7 @@ It pairs a native **SwiftUI iOS app** with a lightweight **local Fastify + SQLit
 
 ## On-Device Vitals Dashboard
 
-DataDonor isn't just a headless uploader — the iOS client (`v1.8.1`) ships with a fast, offline-first biometric dashboard powered by **Swift Charts**, **off-MainActor aggregation**, and **device-lock encrypted snapshot caching** (`NSFileProtectionComplete`):
+DataDonor isn't just a headless uploader — the iOS client (`v1.9`) ships with a fast, offline-first biometric dashboard powered by **Swift Charts**, **off-MainActor aggregation**, and **device-lock encrypted snapshot caching** (`NSFileProtectionComplete`):
 
 <p align="center">
   <picture>
@@ -213,13 +213,13 @@ Incoming batches appear in `server/logs/datadonor-*.log` as `Ingested N new metr
 All three components ship with self-contained automated test suites:
 
 ```bash
-# Server: 30 tests (pre-gunzip auth, ingest schema & idempotency, gzip limits, stats rollups, file perms)
+# Server: 33 tests (pre-gunzip auth, ingest schema & idempotency, gzip limits, stats rollups, extensions API, file perms)
 cd server && npm test
 
 # Dashboard: 20 read-only unit tests (XSS/CSP/auth security, missing-DB resilience, TZ & chart math)
 cd dashboard && npm test
 
-# iOS Client: 59 state-machine, cache, sync, security & vitals regression tests (macOS + Xcode)
+# iOS Client: 60 state-machine, cache, sync, security, vitals & extension regression tests (macOS + Xcode)
 xcodebuild test -project client/DataDonor.xcodeproj -scheme DataDonor \
   -destination 'platform=iOS Simulator,name=iPhone 17 Pro' CODE_SIGNING_ALLOWED=NO
 ```
