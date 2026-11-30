@@ -193,6 +193,7 @@ final class HealthQueryManager: ObservableObject {
     private static let sweepOffsetKey = "nextTypeSweepOffset"
     private static let lastFullSweepKey = "lastFullSweepTimestamp"
     private static let pendingFullResyncKey = "pendingFullResync"
+    private static let reconciledServerCheckpointsKey = "hasReconciledServerCheckpoints"
 
     var lastFullSweepDate: Date {
         let ts = defaults.double(forKey: Self.lastFullSweepKey)
@@ -205,6 +206,20 @@ final class HealthQueryManager: ObservableObject {
     var isPendingFullResync: Bool {
         get { defaults.bool(forKey: Self.pendingFullResyncKey) }
         set { defaults.set(newValue, forKey: Self.pendingFullResyncKey) }
+    }
+
+    /// True once server checkpoints have been reconciled at least once (or a full sweep
+    /// completed cleanly). While false on a fresh install / reinstall, even observer wakes
+    /// (`reconcileAnchors == false`) reconcile with the server first so high-volume types
+    /// don't start querying from `anchor = nil` before checkpoints are seeded.
+    var hasReconciledServerCheckpoints: Bool {
+        get { defaults.bool(forKey: Self.reconciledServerCheckpointsKey) }
+        set { defaults.set(newValue, forKey: Self.reconciledServerCheckpointsKey) }
+    }
+
+    internal func shouldReconcileWithServer(requested: Bool) -> Bool {
+        guard !isPendingFullResync else { return false }
+        return requested || !hasReconciledServerCheckpoints
     }
 
     internal func anchorKeys() -> [String] {
@@ -902,6 +917,7 @@ final class HealthQueryManager: ObservableObject {
         }
         defaults.removeObject(forKey: Self.sweepOffsetKey)
         defaults.removeObject(forKey: Self.lastFullSweepKey)
+        defaults.removeObject(forKey: Self.reconciledServerCheckpointsKey)
         defaults.set(0.0, forKey: "lastSyncTimestamp")
         setSyncedRecords(0)
     }
@@ -999,7 +1015,7 @@ final class HealthQueryManager: ObservableObject {
         let maxBatchRecords = 5000
         let readConcurrency = 8
 
-        if reconcileAnchors {
+        if shouldReconcileWithServer(requested: reconcileAnchors) {
             await reconcileAnchorState(syncEngine: syncEngine, serverURL: url, apiKey: apiKey, deviceId: deviceId)
         }
 
@@ -1290,6 +1306,7 @@ final class HealthQueryManager: ObservableObject {
             if isFullSweep {
                 defaults.set(now.timeIntervalSince1970, forKey: Self.lastFullSweepKey)
                 isPendingFullResync = false
+                hasReconciledServerCheckpoints = true
             }
             self.lastUIUpdateTime = now
             // Only a clean full sweep clears the failure streak; a 1-type observer wake
@@ -1371,6 +1388,7 @@ final class HealthQueryManager: ObservableObject {
                 DataDonorLogger.shared.log("No local anchors either: starting a full sync.", level: .info)
                 clearLocalSyncState()
             }
+            hasReconciledServerCheckpoints = true
             return
         }
 
@@ -1381,6 +1399,7 @@ final class HealthQueryManager: ObservableObject {
                     storeAnchorData(data, for: dataType)
                 }
             }
+            hasReconciledServerCheckpoints = true
             return
         }
 
@@ -1391,6 +1410,7 @@ final class HealthQueryManager: ObservableObject {
                 seeded += 1
             }
         }
+        hasReconciledServerCheckpoints = true
         DataDonorLogger.shared.log(
             "Kept \(localAnchorKeys.count) local anchor(s); seeded \(seeded) missing one(s) from the server.",
             level: .info)

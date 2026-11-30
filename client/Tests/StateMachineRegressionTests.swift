@@ -288,6 +288,51 @@ final class StateMachineRegressionTests: XCTestCase {
         XCTAssertFalse(manager.isPendingFullResync)
     }
 
+    @MainActor
+    func testIssue2_ObserverWakeForcesServerReconcileUntilInitialSeedSucceeds() throws {
+        let defaults = makeIsolatedDefaults()
+        let manager = HealthQueryManager(defaults: defaults)
+        let stepType = HKQuantityTypeIdentifier.stepCount.rawValue
+        let hrType = HKQuantityTypeIdentifier.heartRate.rawValue
+        let stepAnchor = try makeArchivedAnchorData(value: 10)
+        let hrAnchor = try makeArchivedAnchorData(value: 20)
+
+        // Fresh install: even an observer wake (requested: false) must reconcile with server first.
+        XCTAssertFalse(manager.hasReconciledServerCheckpoints)
+        XCTAssertTrue(manager.shouldReconcileWithServer(requested: false))
+
+        // Even if one local anchor was written before server contact, reconcile stays required.
+        manager.storeAnchorData(stepAnchor, for: stepType)
+        XCTAssertTrue(manager.shouldReconcileWithServer(requested: false))
+
+        // Once server checkpoints are applied, observer wakes skip the extra round-trip.
+        manager.applyServerCheckpoints(
+            [hrType: hrAnchor.base64EncodedString()],
+            totalRecords: 1_000
+        )
+        XCTAssertTrue(manager.hasReconciledServerCheckpoints)
+        XCTAssertFalse(manager.shouldReconcileWithServer(requested: false))
+        XCTAssertTrue(manager.shouldReconcileWithServer(requested: true))
+        XCTAssertEqual(Set(manager.anchorKeys()), Set(["anchor_\(stepType)", "anchor_\(hrType)"]))
+
+        // Deliberate reset clears reconciliation state and suppresses server seeding until full resync finishes.
+        XCTAssertTrue(manager.resetAllAnchors())
+        XCTAssertFalse(manager.hasReconciledServerCheckpoints)
+        XCTAssertFalse(manager.shouldReconcileWithServer(requested: false))
+        XCTAssertFalse(manager.shouldReconcileWithServer(requested: true))
+    }
+
+    @MainActor
+    func testIssue2_EmptyServerCheckpointsStillMarksInitialReconcileComplete() {
+        let defaults = makeIsolatedDefaults()
+        let manager = HealthQueryManager(defaults: defaults)
+
+        XCTAssertTrue(manager.shouldReconcileWithServer(requested: false))
+        manager.applyServerCheckpoints([:], totalRecords: 0)
+        XCTAssertTrue(manager.hasReconciledServerCheckpoints)
+        XCTAssertFalse(manager.shouldReconcileWithServer(requested: false))
+    }
+
     // MARK: - Issue 3 (P1): Ordered persistence & backgroundCompletionHandler races
 
     func testIssue3_OrphanedUploadStoreConcurrentRecordAndConsumeNeverResurrectsTokens() {
