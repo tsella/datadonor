@@ -55,7 +55,7 @@ jobs:
           print(candidates[-1])
           ')
           xcodebuild test \
-            -project client/DataDonor.xcodeproj \
-            -scheme DataDonor \
+            -project client/OwnSoma.xcodeproj \
+            -scheme OwnSoma \
             -destination "platform=iOS Simulator,id=${SIM_UDID}" \
             CODE_SIGNING_ALLOWED=NO

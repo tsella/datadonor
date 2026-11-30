@@ -1,7 +1,7 @@
 import XCTest
 import SwiftUI
 import HealthKit
-@testable import DataDonor
+@testable import OwnSoma
 
 final class StateMachineRegressionTests: XCTestCase {
 

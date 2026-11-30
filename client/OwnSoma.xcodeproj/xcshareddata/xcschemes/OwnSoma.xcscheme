@@ -15,9 +15,9 @@
             <BuildableReference
                BuildableIdentifier = "primary"
                BlueprintIdentifier = "BC76B60E5DCC08F5E7344989"
-               BuildableName = "DataDonor.app"
-               BlueprintName = "DataDonor"
-               ReferencedContainer = "container:DataDonor.xcodeproj">
+               BuildableName = "OwnSoma.app"
+               BlueprintName = "OwnSoma"
+               ReferencedContainer = "container:OwnSoma.xcodeproj">
             </BuildableReference>
          </BuildActionEntry>
       </BuildActionEntries>
@@ -31,9 +31,9 @@
          <BuildableReference
             BuildableIdentifier = "primary"
             BlueprintIdentifier = "BC76B60E5DCC08F5E7344989"
-            BuildableName = "DataDonor.app"
-            BlueprintName = "DataDonor"
-            ReferencedContainer = "container:DataDonor.xcodeproj">
+            BuildableName = "OwnSoma.app"
+            BlueprintName = "OwnSoma"
+            ReferencedContainer = "container:OwnSoma.xcodeproj">
          </BuildableReference>
       </MacroExpansion>
       <Testables>
@@ -42,9 +42,9 @@
             <BuildableReference
                BuildableIdentifier = "primary"
                BlueprintIdentifier = "DD7E57000000000000000006"
-               BuildableName = "DataDonorTests.xctest"
-               BlueprintName = "DataDonorTests"
-               ReferencedContainer = "container:DataDonor.xcodeproj">
+               BuildableName = "OwnSomaTests.xctest"
+               BlueprintName = "OwnSomaTests"
+               ReferencedContainer = "container:OwnSoma.xcodeproj">
             </BuildableReference>
          </TestableReference>
       </Testables>
@@ -64,9 +64,9 @@
          <BuildableReference
             BuildableIdentifier = "primary"
             BlueprintIdentifier = "BC76B60E5DCC08F5E7344989"
-            BuildableName = "DataDonor.app"
-            BlueprintName = "DataDonor"
-            ReferencedContainer = "container:DataDonor.xcodeproj">
+            BuildableName = "OwnSoma.app"
+            BlueprintName = "OwnSoma"
+            ReferencedContainer = "container:OwnSoma.xcodeproj">
          </BuildableReference>
       </BuildableProductRunnable>
    </LaunchAction>
@@ -81,9 +81,9 @@
          <BuildableReference
             BuildableIdentifier = "primary"
             BlueprintIdentifier = "BC76B60E5DCC08F5E7344989"
-            BuildableName = "DataDonor.app"
-            BlueprintName = "DataDonor"
-            ReferencedContainer = "container:DataDonor.xcodeproj">
+            BuildableName = "OwnSoma.app"
+            BlueprintName = "OwnSoma"
+            ReferencedContainer = "container:OwnSoma.xcodeproj">
          </BuildableReference>
       </BuildableProductRunnable>
    </ProfileAction>

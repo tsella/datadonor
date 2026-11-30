@@ -53,7 +53,7 @@
 			containerPortal = BECACFD0E0DD83A149CCAFFB /* Project object */;
 			proxyType = 1;
 			remoteGlobalIDString = BC76B60E5DCC08F5E7344989;
-			remoteInfo = DataDonor;
+			remoteInfo = OwnSoma;
 		};
 /* End PBXContainerItemProxy section */
 
@@ -80,7 +80,7 @@
 		4ACD28D0D80DD95A19E0A3DD /* HealthStoreManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HealthStoreManager.swift; sourceTree = "<group>"; };
 		7443C994A99D979FE01BD8AD /* SettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsView.swift; sourceTree = "<group>"; };
 		888D8220FCE0DF54E65F5D58 /* NotificationManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NotificationManager.swift; sourceTree = "<group>"; };
-		8890EB4CCFD0D6FA7698C180 /* DataDonor.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = DataDonor.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		8890EB4CCFD0D6FA7698C180 /* OwnSoma.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = OwnSoma.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		93758C072125F4884F24FA0D /* QRScannerView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QRScannerView.swift; sourceTree = "<group>"; };
 		A1B2C3D40000000000000011 /* ServerResolver.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ServerResolver.swift; sourceTree = "<group>"; };
 		A1B2C3D40000000000000012 /* ServerTrustStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ServerTrustStore.swift; sourceTree = "<group>"; };
@@ -89,7 +89,7 @@
 		B871FF1D06DC360984B8B117 /* DataDonorLogger.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DataDonorLogger.swift; sourceTree = "<group>"; };
 		DA0502AA9B461C6FB7570609 /* ContentView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContentView.swift; sourceTree = "<group>"; };
 		DD7E57000000000000000003 /* StateMachineRegressionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StateMachineRegressionTests.swift; sourceTree = "<group>"; };
-		DD7E57000000000000000004 /* DataDonorTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = DataDonorTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		DD7E57000000000000000004 /* OwnSomaTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = OwnSomaTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		DDC2BE44061E01864982FC3E /* HealthQueryManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HealthQueryManager.swift; sourceTree = "<group>"; };
 		EEDABAD12BF5B43F630B560A /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		F9198FDC42B25ACCE2CD5E18 /* DataDonorApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DataDonorApp.swift; sourceTree = "<group>"; };
@@ -104,8 +104,8 @@
 		0CAC18F2757541469B15FF2C /* Products */ = {
 			isa = PBXGroup;
 			children = (
-				8890EB4CCFD0D6FA7698C180 /* DataDonor.app */,
-				DD7E57000000000000000004 /* DataDonorTests.xctest */,
+				8890EB4CCFD0D6FA7698C180 /* OwnSoma.app */,
+				DD7E57000000000000000004 /* OwnSomaTests.xctest */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -206,9 +206,9 @@
 /* End PBXGroup section */
 
 /* Begin PBXNativeTarget section */
-		BC76B60E5DCC08F5E7344989 /* DataDonor */ = {
+		BC76B60E5DCC08F5E7344989 /* OwnSoma */ = {
 			isa = PBXNativeTarget;
-			buildConfigurationList = D4D502DE67C703ECC3CA9408 /* Build configuration list for PBXNativeTarget "DataDonor" */;
+			buildConfigurationList = D4D502DE67C703ECC3CA9408 /* Build configuration list for PBXNativeTarget "OwnSoma" */;
 			buildPhases = (
 				D24C153261409EA518F2949D /* Sources */,
 				4A410CEA96EA60684A8AA607 /* Resources */,
@@ -217,16 +217,16 @@
 			);
 			dependencies = (
 			);
-			name = DataDonor;
+			name = OwnSoma;
 			packageProductDependencies = (
 			);
-			productName = DataDonor;
-			productReference = 8890EB4CCFD0D6FA7698C180 /* DataDonor.app */;
+			productName = OwnSoma;
+			productReference = 8890EB4CCFD0D6FA7698C180 /* OwnSoma.app */;
 			productType = "com.apple.product-type.application";
 		};
-		DD7E57000000000000000006 /* DataDonorTests */ = {
+		DD7E57000000000000000006 /* OwnSomaTests */ = {
 			isa = PBXNativeTarget;
-			buildConfigurationList = DD7E57000000000000000009 /* Build configuration list for PBXNativeTarget "DataDonorTests" */;
+			buildConfigurationList = DD7E57000000000000000009 /* Build configuration list for PBXNativeTarget "OwnSomaTests" */;
 			buildPhases = (
 				DD7E57000000000000000008 /* Sources */,
 			);
@@ -235,11 +235,11 @@
 			dependencies = (
 				DD7E57000000000000000007 /* PBXTargetDependency */,
 			);
-			name = DataDonorTests;
+			name = OwnSomaTests;
 			packageProductDependencies = (
 			);
-			productName = DataDonorTests;
-			productReference = DD7E57000000000000000004 /* DataDonorTests.xctest */;
+			productName = OwnSomaTests;
+			productReference = DD7E57000000000000000004 /* OwnSomaTests.xctest */;
 			productType = "com.apple.product-type.bundle.unit-test";
 		};
 /* End PBXNativeTarget section */
@@ -260,7 +260,7 @@
 					};
 				};
 			};
-			buildConfigurationList = 611A50F095EC4175C3DD74EB /* Build configuration list for PBXProject "DataDonor" */;
+			buildConfigurationList = 611A50F095EC4175C3DD74EB /* Build configuration list for PBXProject "OwnSoma" */;
 			developmentRegion = en;
 			hasScannedForEncodings = 0;
 			knownRegions = (
@@ -274,8 +274,8 @@
 			projectDirPath = "";
 			projectRoot = "";
 			targets = (
-				BC76B60E5DCC08F5E7344989 /* DataDonor */,
-				DD7E57000000000000000006 /* DataDonorTests */,
+				BC76B60E5DCC08F5E7344989 /* OwnSoma */,
+				DD7E57000000000000000006 /* OwnSomaTests */,
 			);
 		};
 /* End PBXProject section */
@@ -348,7 +348,7 @@
 /* Begin PBXTargetDependency section */
 		DD7E57000000000000000007 /* PBXTargetDependency */ = {
 			isa = PBXTargetDependency;
-			target = BC76B60E5DCC08F5E7344989 /* DataDonor */;
+			target = BC76B60E5DCC08F5E7344989 /* OwnSoma */;
 			targetProxy = DD7E57000000000000000002 /* PBXContainerItemProxy */;
 		};
 /* End PBXTargetDependency section */
@@ -494,7 +494,7 @@
 				SDKROOT = iphoneos;
 				SWIFT_VERSION = 5.0;
 				TARGETED_DEVICE_FAMILY = 1;
-				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/DataDonor.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/DataDonor";
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/OwnSoma.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/OwnSoma";
 			};
 			name = Debug;
 		};
@@ -515,7 +515,7 @@
 				SDKROOT = iphoneos;
 				SWIFT_VERSION = 5.0;
 				TARGETED_DEVICE_FAMILY = 1;
-				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/DataDonor.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/DataDonor";
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/OwnSoma.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/OwnSoma";
 			};
 			name = Release;
 		};
@@ -523,7 +523,7 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
-				CODE_SIGN_ENTITLEMENTS = DataDonor.entitlements;
+				CODE_SIGN_ENTITLEMENTS = OwnSoma.entitlements;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
 				INFOPLIST_FILE = Info.plist;
 				IPHONEOS_DEPLOYMENT_TARGET = "$(RECOMMENDED_IPHONEOS_DEPLOYMENT_TARGET)";
@@ -541,7 +541,7 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
-				CODE_SIGN_ENTITLEMENTS = DataDonor.entitlements;
+				CODE_SIGN_ENTITLEMENTS = OwnSoma.entitlements;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
 				INFOPLIST_FILE = Info.plist;
 				IPHONEOS_DEPLOYMENT_TARGET = "$(RECOMMENDED_IPHONEOS_DEPLOYMENT_TARGET)";
@@ -558,7 +558,7 @@
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
-		611A50F095EC4175C3DD74EB /* Build configuration list for PBXProject "DataDonor" */ = {
+		611A50F095EC4175C3DD74EB /* Build configuration list for PBXProject "OwnSoma" */ = {
 			isa = XCConfigurationList;
 			buildConfigurations = (
 				D52E89A364114EC40D160340 /* Debug */,
@@ -567,7 +567,7 @@
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Debug;
 		};
-		D4D502DE67C703ECC3CA9408 /* Build configuration list for PBXNativeTarget "DataDonor" */ = {
+		D4D502DE67C703ECC3CA9408 /* Build configuration list for PBXNativeTarget "OwnSoma" */ = {
 			isa = XCConfigurationList;
 			buildConfigurations = (
 				E32BB700482DA861B91BBACA /* Debug */,
@@ -576,7 +576,7 @@
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Debug;
 		};
-		DD7E57000000000000000009 /* Build configuration list for PBXNativeTarget "DataDonorTests" */ = {
+		DD7E57000000000000000009 /* Build configuration list for PBXNativeTarget "OwnSomaTests" */ = {
 			isa = XCConfigurationList;
 			buildConfigurations = (
 				DD7E5700000000000000000A /* Debug */,

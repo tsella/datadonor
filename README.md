@@ -159,7 +159,7 @@ pm2 start ecosystem.config.js
 
 Apple requires signing with an Apple Developer account (free Personal Team works for 7-day sideloading; paid membership gives 1-year provisioning) to enable **HealthKit** and **Background Delivery** on a physical device:
 
-1. Open `client/DataDonor.xcodeproj` in Xcode.
+1. Open `client/OwnSoma.xcodeproj` in Xcode.
 2. Select the **DataDonor** target → **Signing & Capabilities** → choose your Team.
 3. Verify **HealthKit** (with **Background Delivery**) is enabled with no signing errors.
 4. Select your iPhone as the destination and press **Cmd + R**.
@@ -227,7 +227,7 @@ cd server && npm test
 cd dashboard && npm test
 
 # iOS Client: 60 state-machine, cache, sync, security, vitals & extension regression tests (macOS + Xcode)
-xcodebuild test -project client/DataDonor.xcodeproj -scheme DataDonor \
+xcodebuild test -project client/OwnSoma.xcodeproj -scheme OwnSoma \
   -destination 'platform=iOS Simulator,name=iPhone 17 Pro' CODE_SIGNING_ALLOWED=NO
 ```
 

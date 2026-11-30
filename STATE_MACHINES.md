@@ -425,7 +425,7 @@ Issues are prioritized by impact and tracked to resolution with regression tests
 
 ## Prioritized Issues & Resolution Tracker
 
-All confirmed issues are fixed and verified by `DataDonorTests` (`client/Tests/StateMachineRegressionTests.swift`, **51/51 passing**), `server/test/` (**30/30 passing**), and `dashboard/test/` (**20/20 passing**).
+All confirmed issues are fixed and verified by `OwnSomaTests` (`client/Tests/StateMachineRegressionTests.swift`, **60/60 passing**), `server/test/` (**33/33 passing**), and `dashboard/test/` (**20/20 passing**).
 
 | Issue | Priority | State Machine(s) | Fix Summary | Status | Regression Test(s) |
 |---|---|---|---|---|---|
@@ -446,7 +446,7 @@ All confirmed issues are fixed and verified by `DataDonorTests` (`client/Tests/S
 
 ```bash
 # iOS regression tests (XCTest — 51 tests)
-xcodebuild test -project client/DataDonor.xcodeproj -scheme DataDonor \
+xcodebuild test -project client/OwnSoma.xcodeproj -scheme OwnSoma \
   -destination 'platform=iOS Simulator,name=iPhone 17 Pro' CODE_SIGNING_ALLOWED=NO
 
 # Server tests (30 tests)
