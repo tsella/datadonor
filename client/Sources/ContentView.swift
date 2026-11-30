@@ -267,7 +267,10 @@ struct ContentView: View {
         switch ext.id {
         case "dexa":
             if let summary = extensionStore.dexaSummary {
-                DexaBodyCompositionCardView(summary: summary)
+                DexaBodyCompositionCardView(
+                    summary: summary,
+                    detectedBodyProfile: vitalsStore.gait?.detectedBodyProfile ?? .empty
+                )
             }
         case "blood-tests":
             if let summary = extensionStore.bloodTestsSummary {
@@ -309,7 +312,9 @@ struct ContentView: View {
                 kind: kind,
                 vitalsStore: vitalsStore,
                 healthStore: healthStoreManager.healthStore,
-                isAuthorized: healthStoreManager.isAuthorized
+                isAuthorized: healthStoreManager.isAuthorized,
+                dexaBodyFatPercent: extensionStore.dexaSummary?.biaCalibration?.calibratedFatPct
+                    ?? extensionStore.dexaSummary?.latest?.fatPct
             )
         }
     }
@@ -738,6 +743,7 @@ private struct IsolatedVitalCardView: View {
     @ObservedObject var vitalsStore: HealthVitalsStore
     let healthStore: HKHealthStore
     let isAuthorized: Bool
+    var dexaBodyFatPercent: Double? = nil
 
     var body: some View {
         switch kind {
@@ -793,7 +799,8 @@ private struct IsolatedVitalCardView: View {
                 isAuthorized: isAuthorized,
                 isLoading: vitalsStore.isLoading,
                 vitalsStore: vitalsStore,
-                healthStore: healthStore
+                healthStore: healthStore,
+                dexaBodyFatPercent: dexaBodyFatPercent
             )
         case .serverConnection, .syncHistory:
             EmptyView()

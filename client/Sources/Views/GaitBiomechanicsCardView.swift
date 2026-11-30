@@ -789,6 +789,7 @@ struct GaitBiomechanicsCardView: View {
     let isLoading: Bool
     var vitalsStore: HealthVitalsStore? = nil
     var healthStore: HKHealthStore? = nil
+    var dexaBodyFatPercent: Double? = nil
 
     @AppStorage("cardCollapsed_gait") private var isCollapsed = false
     @AppStorage(GaitProfileOverrides.formStorageKey) private var formOverrideRaw = "auto"
@@ -825,9 +826,23 @@ struct GaitBiomechanicsCardView: View {
         )
     }
 
+    private var effectiveDetectedProfile: DetectedBodyProfile {
+        let base = summary?.detectedBodyProfile ?? .empty
+        guard let dexaFat = dexaBodyFatPercent, dexaFat.isFinite, dexaFat >= 3, dexaFat <= 65 else {
+            return base
+        }
+        return DetectedBodyProfile.fromHealthReadings(
+            sex: base.sex,
+            heightCm: base.heightCm,
+            weightKg: base.weightKg,
+            bmi: base.bmi,
+            bodyFatRaw: dexaFat
+        )
+    }
+
     private var resolvedBodyProfile: ResolvedGaitBodyProfile {
         ResolvedGaitBodyProfile.resolve(
-            detected: summary?.detectedBodyProfile ?? .empty,
+            detected: effectiveDetectedProfile,
             overrides: overridesBinding.wrappedValue
         )
     }
