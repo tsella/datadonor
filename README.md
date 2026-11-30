@@ -48,7 +48,7 @@
 </div>
 
 > [!NOTE]
-> **Formerly DataDonor:** This project has been renamed from **DataDonor** to **OwnSoma** (*own* + *soma*, the body) to reflect its core principle—your biometrics belong strictly to you, never donated or locked in someone else's cloud. Existing `github.com/tsella/datadonor` links redirect automatically, and wire/storage identifiers (`_datadonor._tcp`, `datadonor.sqlite`, `DATADONOR_CONFIG`, `la.tsel.datadonor.*`) remain backwards-compatible for existing self-hosted installs.
+> **Formerly DataDonor:** This project has been renamed from **DataDonor** to **OwnSoma** (*own* + *soma*, the body) to reflect its core principle—your biometrics belong strictly to you, never donated or locked in someone else's cloud. Existing `github.com/tsella/datadonor` links redirect automatically, and wire/storage identifiers (`_datadonor._tcp`, `datadonor.sqlite`, `DATADONOR_CONFIG`) remain backwards-compatible for existing self-hosted installs.
 
 ---
 
@@ -184,8 +184,8 @@ iOS aggressively throttles background networking, so OwnSoma combines **four coo
 
 1. **Synchronous Multi-Type `HKObserverQuery` (`.immediate`)** — Registered inside `didFinishLaunchingWithOptions` across high-priority vitals (HR, steps, active energy, RHR, HRV, sleep, workouts, body mass, SpO₂, respiratory rate, blood pressure, glucose, nutrition, mindfulness, cycle). Syncs newly arrived types first, then opportunistically runs a batched full-catalog sweep if due (30+ min) or if an earlier wake was deferred while locked or away from home.
 2. **Unlock Catch-Up (`protectedDataDidBecomeAvailableNotification`)** — Drains any locked-device deferred sync the instant you unlock your iPhone while the process is resident.
-3. **Periodic Delta Sweep (`BGAppRefreshTask`)** — `la.tsel.datadonor.backgroundSync` (15-minute floor) for batched incremental deltas.
-4. **Full Reconciliation (`BGProcessingTask`)** — `la.tsel.datadonor.fullSync` (1-hour floor) for complete catalog verification.
+3. **Periodic Delta Sweep (`BGAppRefreshTask`)** — `la.tsel.ownsoma.backgroundSync` (15-minute floor) for batched incremental deltas.
+4. **Full Reconciliation (`BGProcessingTask`)** — `la.tsel.ownsoma.fullSync` (1-hour floor) for complete catalog verification.
 
 **Why it stays reliable:**
 - Background wakes use an **immediate (non-discretionary) `URLSession`** so iOS doesn't park tiny uploads in `nsurlsessiond`'s overnight queue, while manual foreground backfills use `URLSessionConfiguration.background` so huge historical exports finish even if you switch apps.
@@ -199,7 +199,7 @@ iOS aggressively throttles background networking, so OwnSoma combines **four coo
 Pause the debugger in Xcode and run:
 
 ```lldb
-e -l objc -- (void)[[BGTaskScheduler sharedScheduler] _simulateLaunchForTaskWithIdentifier:@"la.tsel.datadonor.backgroundSync"]
+e -l objc -- (void)[[BGTaskScheduler sharedScheduler] _simulateLaunchForTaskWithIdentifier:@"la.tsel.ownsoma.backgroundSync"]
 ```
 
 Incoming batches appear in `server/logs/datadonor-*.log` as `Ingested N new metric(s)`, and empty wakes still record a heartbeat.

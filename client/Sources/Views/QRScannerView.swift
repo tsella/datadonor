@@ -49,7 +49,7 @@ class ScannerViewController: UIViewController, AVCaptureMetadataOutputObjectsDel
     private var isViewVisible = false
     /// Dedicated serial queue for all `AVCaptureSession` start/stop transitions so rapid
     /// appearance/disappearance or scan teardown never interleaves concurrently.
-    private let sessionQueue = DispatchQueue(label: "la.tsel.datadonor.qrscanner")
+    private let sessionQueue = DispatchQueue(label: "la.tsel.ownsoma.qrscanner")
     
     override func viewDidLoad() {
         super.viewDidLoad()

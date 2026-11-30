@@ -193,7 +193,7 @@ struct HealthVitalsSnapshot: Equatable, Sendable, Codable {
 /// Uses `NSFileProtectionComplete` (matching HealthKit's own device-lock encryption) and
 /// expires snapshots older than 48 hours so cold launches never flash stale multi-day charts.
 struct VitalsSnapshotCache: Sendable {
-    private static let writeQueue = DispatchQueue(label: "la.tsel.datadonor.vitalscache", qos: .utility)
+    private static let writeQueue = DispatchQueue(label: "la.tsel.ownsoma.vitalscache", qos: .utility)
 
     private struct Envelope: Codable {
         static let currentSchemaVersion = 12

@@ -22,8 +22,8 @@ import UIKit
 final class BackgroundSyncManager {
     static let shared = BackgroundSyncManager()
 
-    let syncTaskIdentifier = "la.tsel.datadonor.backgroundSync"
-    let processingTaskIdentifier = "la.tsel.datadonor.fullSync"
+    let syncTaskIdentifier = "la.tsel.ownsoma.backgroundSync"
+    let processingTaskIdentifier = "la.tsel.ownsoma.fullSync"
 
     private static let pendingDeferredSyncKey = "pendingDeferredBackgroundSync"
     /// Minimum interval between opportunistic full-catalog sweeps piggybacked onto observer wakes.
@@ -59,7 +59,7 @@ final class BackgroundSyncManager {
     private var unlockObserver: NSObjectProtocol?
 
     private let pathMonitor = NWPathMonitor()
-    private let pathMonitorQueue = DispatchQueue(label: "la.tsel.datadonor.netmonitor")
+    private let pathMonitorQueue = DispatchQueue(label: "la.tsel.ownsoma.netmonitor")
     private let latestPathBox = LockedBox<NWPath?>(nil)
     private var isMonitoringNetwork = false
 

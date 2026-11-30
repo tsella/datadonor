@@ -49,7 +49,7 @@ class AppDelegate: NSObject, UIApplicationDelegate {
     func application(_ application: UIApplication, handleEventsForBackgroundURLSession identifier: String, completionHandler: @escaping () -> Void) {
         DataDonorLogger.shared.log("AppDelegate: Handling events for background URL session: \(identifier)", level: .info)
 
-        if identifier == "la.tsel.datadonor.sync" {
+        if identifier == "la.tsel.ownsoma.sync" {
             syncEngine.setBackgroundCompletionHandler(completionHandler)
         } else {
             completionHandler()

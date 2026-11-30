@@ -4,8 +4,8 @@
 <dict>
 	<key>BGTaskSchedulerPermittedIdentifiers</key>
 	<array>
-		<string>la.tsel.datadonor.backgroundSync</string>
-		<string>la.tsel.datadonor.fullSync</string>
+		<string>la.tsel.ownsoma.backgroundSync</string>
+		<string>la.tsel.ownsoma.fullSync</string>
 	</array>
 	<key>CFBundleDevelopmentRegion</key>
 	<string>$(DEVELOPMENT_LANGUAGE)</string>

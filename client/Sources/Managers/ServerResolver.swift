@@ -13,7 +13,7 @@ enum ServerResolver {
 
     // MARK: - API Key & Stable Device ID (Keychain-backed)
 
-    private static let keychainService = "la.tsel.datadonor"
+    private static let keychainService = "la.tsel.ownsoma"
     private static let keychainAccount = "apiKey"
     private static let deviceIdKeychainAccount = "deviceId"
     private static let legacyApiKeyDefaultsKey = "apiKey"

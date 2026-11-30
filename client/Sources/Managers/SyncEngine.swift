@@ -116,7 +116,7 @@ class SyncEngine: NSObject, URLSessionDelegate, ObservableObject, URLSessionTask
 
     convenience override init() {
         self.init(
-            sessionIdentifier: "la.tsel.datadonor.sync",
+            sessionIdentifier: "la.tsel.ownsoma.sync",
             orphanStore: OrphanedUploadStore(),
             trustStore: .shared
         )

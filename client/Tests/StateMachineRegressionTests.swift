@@ -16,7 +16,7 @@ final class StateMachineRegressionTests: XCTestCase {
     }
 
     private func makeIsolatedDefaults(function: String = #function) -> UserDefaults {
-        let suite = "la.tsel.datadonor.tests.\(UUID().uuidString)"
+        let suite = "la.tsel.ownsoma.tests.\(UUID().uuidString)"
         suiteNamesToClean.append(suite)
         let defaults = UserDefaults(suiteName: suite)!
         defaults.removePersistentDomain(forName: suite)

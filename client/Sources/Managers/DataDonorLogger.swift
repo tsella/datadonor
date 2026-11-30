@@ -23,7 +23,7 @@ enum LogLevel: String, Comparable, CaseIterable, Sendable {
 final class DataDonorLogger: @unchecked Sendable {
     static let shared = DataDonorLogger()
     
-    private let logQueue = DispatchQueue(label: "la.tsel.datadonor.logger")
+    private let logQueue = DispatchQueue(label: "la.tsel.ownsoma.logger")
     private let maxDaysToKeep = 7
     private let maxLogFileBytes: UInt64 = 5 * 1024 * 1024
     
