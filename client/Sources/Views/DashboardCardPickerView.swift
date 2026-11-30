@@ -539,40 +539,8 @@ struct DashboardCardPickerSheet: View {
                     Text("Tap a card to include or exclude it from My Cards. Drag the handles on the right to reorder cards in both views.")
                 }
 
-                if let store = extensionStore, !store.extensions.isEmpty {
-                    Section {
-                        ForEach(store.extensions) { ext in
-                            let visible = store.isExtensionVisible(ext.id)
-                            Button {
-                                withAnimation(AppTheme.Animations.collapse) {
-                                    store.setExtensionVisible(ext.id, visible: !visible)
-                                }
-                            } label: {
-                                HStack(spacing: 12) {
-                                    Image(systemName: visible ? "checkmark.circle.fill" : "circle")
-                                        .font(.system(size: 20, weight: .semibold))
-                                        .foregroundColor(visible ? AppTheme.Colors.teal : .secondary.opacity(0.45))
-
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        Text(ext.displayName)
-                                            .font(.system(.subheadline, design: .rounded).weight(.semibold))
-                                            .foregroundColor(.primary)
-                                        Text(ext.uiCards.first?.subtitle ?? "Server datasource (\(ext.mode))")
-                                            .font(.caption)
-                                            .foregroundColor(.secondary)
-                                            .lineLimit(1)
-                                    }
-                                    Spacer(minLength: 4)
-                                }
-                                .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    } header: {
-                        Text("Server Extensions")
-                    } footer: {
-                        Text("Discovered automatically from your connected server's /api/v1/extensions catalog.")
-                    }
+                if let store = extensionStore {
+                    ExtensionPickerSection(store: store)
                 }
             }
             .environment(\.editMode, .constant(.active))
@@ -585,6 +553,50 @@ struct DashboardCardPickerSheet: View {
                     }
                     .fontWeight(.semibold)
                 }
+            }
+        }
+    }
+}
+
+/// Observes `ExtensionStore` directly so toggling an extension updates its checkmark
+/// immediately inside the card picker sheet.
+private struct ExtensionPickerSection: View {
+    @ObservedObject var store: ExtensionStore
+
+    var body: some View {
+        if !store.extensions.isEmpty {
+            Section {
+                ForEach(store.extensions) { ext in
+                    let visible = store.isExtensionVisible(ext.id)
+                    Button {
+                        withAnimation(AppTheme.Animations.collapse) {
+                            store.setExtensionVisible(ext.id, visible: !visible)
+                        }
+                    } label: {
+                        HStack(spacing: 12) {
+                            Image(systemName: visible ? "checkmark.circle.fill" : "circle")
+                                .font(.system(size: 20, weight: .semibold))
+                                .foregroundColor(visible ? AppTheme.Colors.teal : .secondary.opacity(0.45))
+
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(ext.displayName)
+                                    .font(.system(.subheadline, design: .rounded).weight(.semibold))
+                                    .foregroundColor(.primary)
+                                Text(ext.uiCards.first?.subtitle ?? "Server datasource (\(ext.mode))")
+                                    .font(.caption)
+                                    .foregroundColor(.secondary)
+                                    .lineLimit(1)
+                            }
+                            Spacer(minLength: 4)
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                }
+            } header: {
+                Text("Server Extensions")
+            } footer: {
+                Text("Discovered automatically from your connected server's /api/v1/extensions catalog.")
             }
         }
     }

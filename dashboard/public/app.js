@@ -164,6 +164,26 @@
   }
 
   /* ── charts ────────────────────────────────────────────────────────── */
+  function extractSeriesFrame(points) {
+    const arr = Array.isArray(points) ? points : [];
+    return {
+      labels: arr.map((p) => p.key),
+      fromDates: arr.map((p) => p.from || p.key),
+      toDates: arr.map((p) => p.to || p.key),
+      provisional: arr.map((p) => Boolean(p.provisional)),
+    };
+  }
+
+  function drawCanvasMessage(canvas, message) {
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    ctx.fillStyle = '#8b95a5';
+    ctx.font = '12px JetBrains Mono, monospace';
+    ctx.textAlign = 'center';
+    ctx.fillText(String(message || ''), (canvas.clientWidth || canvas.width) / 2, (canvas.clientHeight || canvas.height) / 2);
+  }
+
   async function renderPanel(def, generation = refreshGeneration, signal = null) {
     const canvas = $(def.id);
     if (!canvas) return;
@@ -181,18 +201,14 @@
       if (isAbortError(err) || generation !== refreshGeneration) return;
       canvas._chart = null;
       canvas._spec = null;
-      const ctx = canvas.getContext('2d');
-      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      drawCanvasMessage(canvas, `error: ${err.message || 'failed to load'}`);
       return;
     }
     if (generation !== refreshGeneration) return;
 
     const byKey = new Map((data.series || []).map((s) => [s.key, s]));
     const basePoints = (byKey.get(def.series[0].key) || { points: [] }).points;
-    const labels = basePoints.map((p) => p.key);
-    const fromDates = basePoints.map((p) => p.from || p.key);
-    const toDates = basePoints.map((p) => p.to || p.key);
-    const provisional = basePoints.map((p) => Boolean(p.provisional));
+    const { labels, fromDates, toDates, provisional } = extractSeriesFrame(basePoints);
     const series = def.series.map((s) => {
       const src = byKey.get(s.key);
       return {
@@ -271,10 +287,7 @@
       const data = await json(url, signal);
       if (myGen !== customGeneration) return;
       const firstSeries = data.series && data.series[0] ? data.series[0].points : [];
-      const labels = firstSeries.map((p) => p.key);
-      const fromDates = firstSeries.map((p) => p.from || p.key);
-      const toDates = firstSeries.map((p) => p.to || p.key);
-      const provisional = firstSeries.map((p) => Boolean(p.provisional));
+      const { labels, fromDates, toDates, provisional } = extractSeriesFrame(firstSeries);
       const colors = ['#60a5fa', '#8fd3c7', '#f6d488', '#b48ad6', '#f4a3a3', '#7fc4a8', '#c7b9f5'];
       const units = [...new Set((data.series || []).map((s) => s.unit))];
       const series = (data.series || []).map((s, i) => ({
@@ -290,6 +303,7 @@
       if (isAbortError(err) || myGen !== customGeneration) return;
       canvas._chart = null;
       canvas._spec = null;
+      drawCanvasMessage(canvas, `error: ${err.message || 'failed to load'}`);
     }
   }
 
@@ -356,10 +370,12 @@
     status.textContent = 'loading…';
     const t0 = performance.now();
     try {
+      let metaLoaded = false;
       if (refetchMeta || !state.meta) {
         const fetchedMeta = await json('/api/meta', signal);
         if (generation !== refreshGeneration) return;
         state.meta = fetchedMeta;
+        metaLoaded = true;
       }
       if (!state.from || !state.to) {
         const cov = state.meta.coverage.food;
@@ -382,7 +398,7 @@
       if (generation !== refreshGeneration) return;
 
       renderSummary(summary);
-      renderPicker();
+      if (metaLoaded) renderPicker();
 
       const banners = [];
       const q = state.meta.quality;
@@ -416,7 +432,9 @@
     document.querySelectorAll('.preset').forEach((btn) => {
       btn.addEventListener('click', () => {
         const days = Number(btn.dataset.days);
-        state.to = state.meta ? state.meta.today : state.to;
+        const anchorTo = state.meta ? state.meta.today : state.to;
+        if (!anchorTo) return;
+        state.to = anchorTo;
         state.from = addDays(state.to, -(days - 1));
         writeUrl();
         refresh();

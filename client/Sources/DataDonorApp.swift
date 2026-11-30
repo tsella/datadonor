@@ -5,6 +5,7 @@ struct DataDonorApp: App {
     @UIApplicationDelegateAdaptor(AppDelegate.self) var appDelegate
 
     @StateObject private var serverDiscoveryManager = ServerDiscoveryManager()
+    @StateObject private var extensionStore = ExtensionStore()
 
     var body: some Scene {
         WindowGroup {
@@ -13,6 +14,7 @@ struct DataDonorApp: App {
                 .environmentObject(serverDiscoveryManager)
                 .environmentObject(appDelegate.healthQueryManager)
                 .environmentObject(appDelegate.syncEngine)
+                .environmentObject(extensionStore)
         }
     }
 }

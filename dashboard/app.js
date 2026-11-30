@@ -131,7 +131,7 @@ async function handleRequest(req, res) {
   if (!checkAuth(req)) {
     res.writeHead(401, {
       'Content-Type': 'application/json; charset=utf-8',
-      'WWW-Authenticate': 'Bearer realm="DataDonor Dashboard"',
+      'WWW-Authenticate': 'Bearer realm="OwnSoma Dashboard"',
       ...SECURITY_HEADERS,
     });
     res.end(JSON.stringify({ ok: false, error: 'Unauthorized' }));
@@ -156,7 +156,7 @@ async function handleRequest(req, res) {
 
   if (url.pathname === '/' || url.pathname === '/index.html') {
     try {
-      const html = render.shell({ title: 'DataDonor — range dashboard' });
+      const html = render.shell({ title: 'OwnSoma — range dashboard' });
       res.writeHead(200, {
         'Content-Type': 'text/html; charset=utf-8',
         'Cache-Control': 'no-store',

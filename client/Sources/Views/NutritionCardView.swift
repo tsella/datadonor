@@ -15,6 +15,7 @@ struct NutritionCardView: View {
     @State private var carbsText = ""
     @State private var fatText = ""
     @State private var isSubmitting = false
+    @State private var submitError: String?
 
     var body: some View {
         CollapsibleCard(
@@ -144,17 +145,25 @@ struct NutritionCardView: View {
                     TextField("Protein (g)", text: $proteinText).keyboardType(.decimalPad)
                     TextField("Carbs (g)", text: $carbsText).keyboardType(.decimalPad)
                     TextField("Fat (g)", text: $fatText).keyboardType(.decimalPad)
+                    if let submitError {
+                        Text(submitError)
+                            .font(.caption)
+                            .foregroundColor(AppTheme.Colors.coral)
+                    }
                 }
                 .navigationTitle("Quick Log Meal")
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) {
-                        Button("Cancel") { showQuickLog = false }
+                        Button("Cancel") {
+                            submitError = nil
+                            showQuickLog = false
+                        }
                     }
                     ToolbarItem(placement: .confirmationAction) {
                         Button(isSubmitting ? "Saving..." : "Save") {
                             submitQuickLog()
                         }
-                        .disabled(isSubmitting || descText.trimmingCharacters(in: .whitespaces).isEmpty || Double(kcalText) == nil)
+                        .disabled(isSubmitting || descText.trimmingCharacters(in: .whitespaces).isEmpty || parseNonNegativeDecimal(kcalText) == nil)
                     }
                 }
             }
@@ -182,18 +191,48 @@ struct NutritionCardView: View {
         }
     }
 
+    private static let localIsoDayFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.calendar = Calendar(identifier: .gregorian)
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.dateFormat = "yyyy-MM-dd"
+        return f
+    }()
+
+    private func parseNonNegativeDecimal(_ raw: String) -> Double? {
+        let normalized = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: ",", with: ".")
+        guard !normalized.isEmpty, let value = Double(normalized), value.isFinite, value >= 0 else {
+            return nil
+        }
+        return value
+    }
+
     private func submitQuickLog() {
-        guard let kcal = Double(kcalText) else { return }
+        guard let kcal = parseNonNegativeDecimal(kcalText) else {
+            submitError = "Enter a valid non-negative calorie value."
+            return
+        }
+        let protein = proteinText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? 0 : parseNonNegativeDecimal(proteinText)
+        let carbs = carbsText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? 0 : parseNonNegativeDecimal(carbsText)
+        let fat = fatText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? 0 : parseNonNegativeDecimal(fatText)
+        guard let protein, let carbs, let fat else {
+            submitError = "Macros must be valid non-negative numbers."
+            return
+        }
+
         isSubmitting = true
+        submitError = nil
+        let todayIso = Self.localIsoDayFormatter.string(from: Date())
         let req = NutritionQuickLogRequest(
             clientEntryUuid: UUID().uuidString,
-            day: summary.day,
+            day: todayIso,
             meal: mealSlot,
             description: descText.trimmingCharacters(in: .whitespacesAndNewlines),
             kcal: kcal,
-            proteinG: Double(proteinText) ?? 0,
-            carbsG: Double(carbsText) ?? 0,
-            fatG: Double(fatText) ?? 0,
+            proteinG: protein,
+            carbsG: carbs,
+            fatG: fat,
             source: "manual",
             confidence: "high"
         )
@@ -203,7 +242,10 @@ struct NutritionCardView: View {
                 isSubmitting = false
                 if ok {
                     descText = ""; kcalText = ""; proteinText = ""; carbsText = ""; fatText = ""
+                    submitError = nil
                     showQuickLog = false
+                } else {
+                    submitError = "Could not save meal. Check your server connection and try again."
                 }
             }
         }

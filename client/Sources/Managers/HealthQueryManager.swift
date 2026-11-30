@@ -165,6 +165,7 @@ final class HealthQueryManager: ObservableObject {
     @Published var isSyncing = false
     @Published var totalRecordsSynced: Int
     private var isCancelled = false
+    private var activeSyncTask: Task<SyncOutcome, Never>?
     private var lastUIUpdateTime: Date = .distantPast
     /// Whether at least one non-empty batch (samples or deletions) was uploaded during this run.
     private var didUploadBatch = false
@@ -182,6 +183,7 @@ final class HealthQueryManager: ObservableObject {
     
     func cancelSync() {
         isCancelled = true
+        activeSyncTask?.cancel()
     }
     
     // MARK: - Anchor storage
@@ -1007,7 +1009,39 @@ final class HealthQueryManager: ObservableObject {
         isCancelled = false
         didUploadBatch = false
 
-        defer { isSyncing = false }
+        let task = Task<SyncOutcome, Never> { @MainActor in
+            await self.runSyncLoop(
+                syncEngine: syncEngine,
+                url: url,
+                apiKey: apiKey,
+                types: types,
+                reconcileAnchors: reconcileAnchors,
+                transport: transport,
+                sendHeartbeatWhenEmpty: sendHeartbeatWhenEmpty
+            )
+        }
+        activeSyncTask = task
+        defer {
+            activeSyncTask = nil
+            isSyncing = false
+        }
+
+        return await withTaskCancellationHandler {
+            await task.value
+        } onCancel: {
+            task.cancel()
+        }
+    }
+
+    private func runSyncLoop(
+        syncEngine: SyncEngine,
+        url: URL,
+        apiKey: String,
+        types: [HKSampleType]?,
+        reconcileAnchors: Bool,
+        transport: SyncEngine.Transport,
+        sendHeartbeatWhenEmpty: Bool
+    ) async -> SyncOutcome {
 
         let deviceId = ServerResolver.loadOrCreateDeviceId()
         let uploadTimeout: TimeInterval = (transport == .immediate) ? 20 : 300

@@ -411,14 +411,13 @@ final class BackgroundSyncManager {
         switch outcome {
         case .completed:
             return .completed
-        case .databaseLocked:
+        case .databaseLocked, .skipped:
             hasPendingDeferredSync = true
-            return .deferred
-        case .skipped:
             return .deferred
         case .cancelled:
             return .cancelled
         case .failed:
+            hasPendingDeferredSync = true
             return .failed
         }
     }
@@ -556,8 +555,9 @@ final class BackgroundSyncManager {
         }
 
         observerDrainTask = Task { @MainActor in
+            var lastObservedResult: BackgroundRunResult = .completed
             defer {
-                if !self.pendingObservedTypes.isEmpty || Task.isCancelled {
+                if !self.pendingObservedTypes.isEmpty || Task.isCancelled || lastObservedResult != .completed {
                     self.hasPendingDeferredSync = true
                 }
                 self.isDrainingObservers = false
@@ -579,7 +579,6 @@ final class BackgroundSyncManager {
                 return
             }
 
-            var lastObservedResult: BackgroundRunResult = .completed
             while !self.pendingObservedTypes.isEmpty && !Task.isCancelled {
                 let batchTypes = Array(self.pendingObservedTypes)
                 self.pendingObservedTypes.removeAll()

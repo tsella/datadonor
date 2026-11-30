@@ -1016,3 +1016,45 @@ test('Audit DASH-P1-9 & DASH-PERF-3: week-grain zoom emits ISO dates, right-axis
   // mapped on yRight (0..2.2), bar height is >150px!
   assert.ok(fillRectHeights.some((h) => h > 120), `right-axis bar rendered at full right-axis height (${fillRectHeights})`);
 });
+
+test('Audit hardening: intake excludes soft-deleted meals, body strips lookback pad, api rejects POST with 405', async () => {
+  const intake = require('../src/providers/intake');
+  const body = require('../src/providers/body');
+  const runSql = (handle, sql) => new Promise((res, rej) => handle.exec(sql, (e) => (e ? rej(e) : res())));
+  const closeDb = (handle) => new Promise((res) => handle.close(() => res()));
+
+  const hc = new sqlite3.Database(':memory:');
+  await runSql(
+    hc,
+    `CREATE TABLE meal_log (
+       id INTEGER PRIMARY KEY, day TEXT, kcal REAL, protein_g REAL, carbs_g REAL, fat_g REAL, deleted_at TEXT
+     );
+     INSERT INTO meal_log (day, kcal, protein_g, carbs_g, fat_g, deleted_at) VALUES
+       ('2026-11-20', 500, 40, 40, 15, NULL),
+       ('2026-11-20', 900, 10, 90, 50, '2026-11-20T18:00:00Z');`,
+  );
+  const byDay = await intake.byDay(hc, '2026-11-20', '2026-11-20');
+  assert.strictEqual(byDay.get('2026-11-20').kcal, 500);
+  assert.strictEqual(byDay.get('2026-11-20').meals, 1);
+  const cov = await intake.coverage(hc);
+  assert.strictEqual(cov.rows, 1);
+  await closeDb(hc);
+
+  const dd = new sqlite3.Database(':memory:');
+  await runSql(
+    dd,
+    `CREATE TABLE health_metrics (id INTEGER PRIMARY KEY, data_type TEXT, value TEXT, start_date TEXT, end_date TEXT, source TEXT, metadata TEXT);
+     INSERT INTO health_metrics (data_type, value, start_date, end_date, source) VALUES
+       ('HKQuantityTypeIdentifierBodyMass', '80.0', '2026-11-12T12:00:00Z', '2026-11-12T12:00:00Z', 'Withings'),
+       ('HKQuantityTypeIdentifierBodyMass', '79.0', '2026-11-15T12:00:00Z', '2026-11-15T12:00:00Z', 'Withings');`,
+  );
+  const massMap = await body.byDay(dd, 0, '2026-11-15', '2026-11-15');
+  assert.strictEqual(massMap.has('2026-11-12'), false, 'lookback padding day must not leak into returned map');
+  assert.strictEqual(massMap.get('2026-11-15').avg7, 79.5);
+  await closeDb(dd);
+
+  const r405 = mockApiRes();
+  const handled = await api.handle({ method: 'POST' }, r405, new URL('http://localhost/api/meta'));
+  assert.strictEqual(handled, true);
+  assert.strictEqual(r405.statusCode, 405);
+});

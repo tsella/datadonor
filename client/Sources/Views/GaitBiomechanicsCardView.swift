@@ -143,6 +143,21 @@ struct DetectedBodyProfile: Equatable, Sendable, Codable {
         )
     }
 
+    /// Returns a copy enriched with clinical DXA body-fat % (and optional DXA weight fallback)
+    /// so Gait, DXA, and Settings profile sheets infer the exact same `GaitBodyBuild`.
+    func applying(dexaBodyFatPercent: Double?, dexaWeightKg: Double? = nil) -> DetectedBodyProfile {
+        let validDexaFat = dexaBodyFatPercent.flatMap { ($0.isFinite && $0 >= 3 && $0 <= 65) ? $0 : nil }
+        let effectiveWeight = weightKg ?? dexaWeightKg
+        guard validDexaFat != nil || effectiveWeight != weightKg else { return self }
+        return DetectedBodyProfile.fromHealthReadings(
+            sex: sex,
+            heightCm: heightCm,
+            weightKg: effectiveWeight,
+            bmi: bmi,
+            bodyFatRaw: validDexaFat ?? bodyFatPercent
+        )
+    }
+
     /// Infers `GaitBodyBuild` from HealthKit BMI (or weight/height) and body-fat percentage when available.
     var inferredBuild: GaitBodyBuild? {
         guard let bmi else { return nil }
@@ -827,17 +842,7 @@ struct GaitBiomechanicsCardView: View {
     }
 
     private var effectiveDetectedProfile: DetectedBodyProfile {
-        let base = summary?.detectedBodyProfile ?? .empty
-        guard let dexaFat = dexaBodyFatPercent, dexaFat.isFinite, dexaFat >= 3, dexaFat <= 65 else {
-            return base
-        }
-        return DetectedBodyProfile.fromHealthReadings(
-            sex: base.sex,
-            heightCm: base.heightCm,
-            weightKg: base.weightKg,
-            bmi: base.bmi,
-            bodyFatRaw: dexaFat
-        )
+        (summary?.detectedBodyProfile ?? .empty).applying(dexaBodyFatPercent: dexaBodyFatPercent)
     }
 
     private var resolvedBodyProfile: ResolvedGaitBodyProfile {

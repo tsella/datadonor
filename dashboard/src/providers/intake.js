@@ -13,16 +13,32 @@
  */
 const { all, isMissingDbError } = require('../db');
 
+const deletedAtSupport = new WeakMap();
+
+async function hasDeletedAt(hc) {
+  if (deletedAtSupport.has(hc)) return deletedAtSupport.get(hc);
+  try {
+    const cols = await all(hc, 'PRAGMA table_info(meal_log)');
+    const supported = cols.some((c) => c.name === 'deleted_at');
+    deletedAtSupport.set(hc, supported);
+    return supported;
+  } catch (err) {
+    if (isMissingDbError(err)) return false;
+    throw err;
+  }
+}
+
 /** Map of ISO day -> {kcal, p, c, f, meals}. */
 async function byDay(hc, from, to) {
   let rows;
   try {
+    const filterDeleted = (await hasDeletedAt(hc)) ? ' AND deleted_at IS NULL' : '';
     rows = await all(
       hc,
       `SELECT day, SUM(kcal) AS kcal, SUM(protein_g) AS p, SUM(carbs_g) AS c,
               SUM(fat_g) AS f, COUNT(*) AS meals
          FROM meal_log
-        WHERE day BETWEEN ? AND ?
+        WHERE day BETWEEN ? AND ?${filterDeleted}
         GROUP BY day
         ORDER BY day`,
       [from, to],
@@ -97,9 +113,10 @@ async function recsByDay(hc, from, to) {
 async function coverage(hc) {
   let rows;
   try {
+    const whereDeleted = (await hasDeletedAt(hc)) ? ' WHERE deleted_at IS NULL' : '';
     rows = await all(
       hc,
-      `SELECT MIN(day) AS first, MAX(day) AS last, COUNT(*) AS rows FROM meal_log`,
+      `SELECT MIN(day) AS first, MAX(day) AS last, COUNT(*) AS rows FROM meal_log${whereDeleted}`,
     );
   } catch (err) {
     if (isMissingDbError(err)) return { first: null, last: null, rows: 0 };

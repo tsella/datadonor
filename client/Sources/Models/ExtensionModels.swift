@@ -250,7 +250,7 @@ struct TrackedBiomarker: Codable, Equatable, Identifiable, Sendable {
 }
 
 struct BiomarkerHistoryPoint: Codable, Equatable, Identifiable, Sendable {
-    var id: String { "\(panelDate)-\(source)" }
+    var id: String { "\(panelDate)-\(source)-\(qualifier)\(value.map { String($0) } ?? "nil")" }
     let panelDate: String
     let value: Double?
     let qualifier: String
@@ -398,8 +398,25 @@ struct NutritionQuickLogRequest: Codable, Sendable {
 
 struct ExtensionSnapshotCache: Codable, Equatable, Sendable {
     let savedAt: Date
+    let serverURL: String?
     let extensions: [ExtensionDescriptor]
     let dexa: DexaSummaryResponse?
     let bloodTests: BloodTestsSummaryResponse?
     let nutrition: NutritionSummaryResponse?
+
+    init(
+        savedAt: Date,
+        serverURL: String? = nil,
+        extensions: [ExtensionDescriptor],
+        dexa: DexaSummaryResponse?,
+        bloodTests: BloodTestsSummaryResponse?,
+        nutrition: NutritionSummaryResponse?
+    ) {
+        self.savedAt = savedAt
+        self.serverURL = serverURL
+        self.extensions = extensions
+        self.dexa = dexa
+        self.bloodTests = bloodTests
+        self.nutrition = nutrition
+    }
 }

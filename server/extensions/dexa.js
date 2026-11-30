@@ -1,10 +1,13 @@
 'use strict';
 const {
+    httpError,
+    withTransaction,
     tableExists,
     tableColumns,
     isIsoDate,
     numOrNull,
     round,
+    safeDiff,
 } = require('./dbHelpers');
 const { ensureArtifactTable } = require('./artifacts');
 
@@ -335,31 +338,29 @@ function createDexaExtension({ db, mode, artifactsDir, getCoreDb }) {
             let deltas = null;
             let regionalDeltas = [];
             if (latest && prior) {
-                const dWeight = round(latest.weight_kg - prior.weight_kg, 2);
-                const dFat = round(latest.fat_kg - prior.fat_kg, 2);
-                const dLean = round(latest.lean_soft_tissue_kg - prior.lean_soft_tissue_kg, 2);
-                const dBmd = (latest.bmd_g_cm2 !== null && prior.bmd_g_cm2 !== null)
-                    ? round(latest.bmd_g_cm2 - prior.bmd_g_cm2, 3)
-                    : null;
+                const dWeight = safeDiff(latest.weight_kg, prior.weight_kg, 2);
+                const dFat = safeDiff(latest.fat_kg, prior.fat_kg, 2);
+                const dLean = safeDiff(latest.lean_soft_tissue_kg, prior.lean_soft_tissue_kg, 2);
+                const dBmd = safeDiff(latest.bmd_g_cm2, prior.bmd_g_cm2, 3);
                 const lsc = latest.bmd_lsc_g_cm2 || 0.014;
                 deltas = {
                     prior_scan_date: prior.scan_date,
                     d_weight_kg: dWeight,
                     d_fat_kg: dFat,
                     d_lean_kg: dLean,
-                    d_fat_pct: round(latest.fat_pct - prior.fat_pct, 1),
+                    d_fat_pct: safeDiff(latest.fat_pct, prior.fat_pct, 1),
                     d_bmd_g_cm2: dBmd,
                     bmd_change_significant: dBmd !== null ? Math.abs(dBmd) >= lsc : null,
-                    pct_loss_from_fat: (dWeight !== null && dWeight < -0.1)
-                        ? round((100.0 * (prior.fat_kg - latest.fat_kg)) / (prior.weight_kg - latest.weight_kg), 1)
+                    pct_loss_from_fat: (dWeight !== null && dWeight < -0.1 && dFat !== null)
+                        ? round((100.0 * (-dFat)) / (-dWeight), 1)
                         : null,
                 };
 
                 const priorRegMap = new Map(prior.regions.map((r) => [r.region, r]));
                 regionalDeltas = latest.regions.map((r) => {
                     const pr = priorRegMap.get(r.region);
-                    const df = pr ? round(r.fat_kg - pr.fat_kg, 2) : null;
-                    const dl = pr ? round(r.fat_free_mass_kg - pr.fat_free_mass_kg, 2) : null;
+                    const df = pr ? safeDiff(r.fat_kg, pr.fat_kg, 2) : null;
+                    const dl = pr ? safeDiff(r.fat_free_mass_kg, pr.fat_free_mass_kg, 2) : null;
                     return {
                         ...r,
                         d_fat_kg: df,
@@ -447,6 +448,9 @@ function createDexaExtension({ db, mode, artifactsDir, getCoreDb }) {
             const normalizedRegions = [];
             const seen = new Set();
             for (const r of rawRegions) {
+                if (!r || typeof r !== 'object') {
+                    throw httpError(400, 'Each region entry must be a JSON object');
+                }
                 const slug = normalizeRegion(r.region);
                 if (!slug) {
                     const err = new Error(`Invalid region: ${r.region}`);
@@ -511,8 +515,7 @@ function createDexaExtension({ db, mode, artifactsDir, getCoreDb }) {
             const flavor = await detectFlavor();
             const scanId = body.id || body.scan_date;
 
-            await db.exec('BEGIN IMMEDIATE');
-            try {
+            await withTransaction(db, async () => {
                 if (flavor === 'v2') {
                     await db.run(
                         `INSERT INTO dexa_scans
@@ -587,11 +590,7 @@ function createDexaExtension({ db, mode, artifactsDir, getCoreDb }) {
                         );
                     }
                 }
-                await db.exec('COMMIT');
-            } catch (err) {
-                await db.exec('ROLLBACK');
-                throw err;
-            }
+            });
 
             return { status: 'upserted', id: scanId, validation };
         },
@@ -609,24 +608,39 @@ function createDexaExtension({ db, mode, artifactsDir, getCoreDb }) {
                 const params = [];
                 for (const k of allowed) {
                     if (Object.hasOwn(body, k)) {
-                        updates.push(`${k} = ?`);
-                        params.push(body[k]);
+                        if (k === 'bmd_lsc_g_cm2') {
+                            const val = body[k] === null ? null : numOrNull(body[k]);
+                            if (body[k] !== null && (val === null || val <= 0)) {
+                                throw httpError(400, 'bmd_lsc_g_cm2 must be a positive number or null');
+                            }
+                            updates.push(`${k} = ?`);
+                            params.push(val);
+                        } else {
+                            updates.push(`${k} = ?`);
+                            params.push(body[k]);
+                        }
                     }
                 }
                 if (!updates.length) {
-                    const err = new Error('No patchable fields provided');
-                    err.statusCode = 400;
-                    throw err;
+                    throw httpError(400, 'No patchable fields provided');
                 }
                 params.push(id);
-                const res = await db.run(
-                    `UPDATE dexa_scans SET ${updates.join(', ')}, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND deleted_at IS NULL`,
-                    params,
-                );
-                if (!res.changes) {
-                    const err = new Error('Scan not found');
-                    err.statusCode = 404;
+                let res;
+                try {
+                    res = await withTransaction(db, () =>
+                        db.run(
+                            `UPDATE dexa_scans SET ${updates.join(', ')}, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND deleted_at IS NULL`,
+                            params,
+                        ),
+                    );
+                } catch (err) {
+                    if (err && /UNIQUE constraint failed/i.test(err.message || '')) {
+                        throw httpError(409, 'A scan with this scan_date and report_id already exists');
+                    }
                     throw err;
+                }
+                if (!res.changes) {
+                    throw httpError(404, 'Scan not found');
                 }
                 return { status: 'updated', id };
             }

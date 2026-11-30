@@ -163,6 +163,12 @@ async function handle(req, res, url) {
   const route = ROUTES.find((r) => r.path === url.pathname);
   if (!route) return false;
 
+  const method = (req && req.method) ? req.method.toUpperCase() : 'GET';
+  if (method !== 'GET' && method !== 'HEAD') {
+    send(res, 405, { error: 'method not allowed' });
+    return true;
+  }
+
   const fresh = url.searchParams.get('fresh') === '1';
   if (!fresh) {
     const hit = cache.get({ url: url.pathname + url.search });

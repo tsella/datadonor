@@ -274,3 +274,93 @@ test('migrate_extensions_v2 upgrades v1 tom_health.db safely and idempotently', 
   assert.ok(meal.client_entry_uuid);
   await migrated.close();
 });
+
+test('audit hardening: concurrent shared-DB writes, cross-extension artifacts, strict ISO dates, PATCH validation & band recomputation', async () => {
+  const dir = tempDir();
+  const extDb = path.join(dir, 'shared_ext.sqlite');
+  const srv = await startServer({
+    extensions: {
+      dexa: { enabled: true, mode: 'readwrite', database: extDb },
+      'blood-tests': { enabled: true, mode: 'readwrite', database: extDb },
+      nutrition: { enabled: true, mode: 'readwrite', database: extDb },
+    },
+  });
+  try {
+    // 1. Register biomarker & run concurrent writes across extensions sharing one SQLite file
+    const regRes = await srv.call('/api/v1/extensions/blood-tests/records', jsonOpts({
+      entity: 'biomarkers',
+      biomarkers: [{ code: 'apob', name: 'ApoB', category: 'lipids', canonical_unit: 'mg/dL', directionality: 'lower_better', optimal_low: 0, optimal_high: 70 }],
+    }));
+    assert.equal(regRes.status, 201);
+
+    const concurrent = await Promise.all([
+      srv.call('/api/v1/extensions/blood-tests/records', jsonOpts({
+        panel_date: '2026-11-20',
+        source: 'Quest',
+        results: [{ biomarker_code: 'apob', value: '120', lab_ref_low: 0, lab_ref_high: 90 }],
+      })),
+      srv.call('/api/v1/extensions/nutrition/records', jsonOpts({
+        day: '2026-11-20', meal: 'lunch', description: 'Salmon bowl', kcal: 620, protein_g: 46, carbs_g: 52, fat_g: 22,
+      })),
+      srv.call('/api/v1/extensions/nutrition/records', jsonOpts({
+        day: '2026-11-20', meal: 'dinner', description: 'Steak salad', kcal: 710, protein_g: 55, carbs_g: 18, fat_g: 44,
+      })),
+    ]);
+    for (const r of concurrent) {
+      assert.equal(r.status, 201, `Concurrent shared-DB write failed: ${JSON.stringify(r.json)}`);
+    }
+
+    // 2. Impossible calendar date rejected with 400
+    const badDate = await srv.call('/api/v1/extensions/nutrition/records', jsonOpts({
+      day: '2026-02-31', meal: 'lunch', description: 'Ghost meal', kcal: 300,
+    }));
+    assert.equal(badDate.status, 400);
+
+    // 3. Nutrition PATCH rejects invalid meal/kcal with 4xx (not 500)
+    const mealId = concurrent[1].json.id;
+    const badPatchMeal = await srv.call(`/api/v1/extensions/nutrition/records/${mealId}`, jsonOpts({
+      meal: 'midnight_feast',
+    }, 'PATCH'));
+    assert.equal(badPatchMeal.status, 422);
+
+    const badPatchKcal = await srv.call(`/api/v1/extensions/nutrition/records/${mealId}`, jsonOpts({
+      kcal: -50,
+    }, 'PATCH'));
+    assert.equal(badPatchKcal.status, 400);
+
+    // 4. Blood test PATCH recomputes computed_band when value changes from out_of_range (120) -> optimal (62)
+    const bloodRecords = await srv.call('/api/v1/extensions/blood-tests/records');
+    assert.equal(bloodRecords.status, 200);
+    const resultId = bloodRecords.json.records[0].id;
+    assert.equal(bloodRecords.json.records[0].computed_band, 'out_of_range');
+
+    const patchBlood = await srv.call(`/api/v1/extensions/blood-tests/records/${resultId}`, jsonOpts({
+      value: '62',
+    }, 'PATCH'));
+    assert.equal(patchBlood.status, 200);
+
+    const bloodAfter = await srv.call('/api/v1/extensions/blood-tests/summary?codes=apob');
+    assert.equal(bloodAfter.status, 200);
+    assert.equal(bloodAfter.json.tracked_markers[0].computed_band, 'optimal');
+
+    // 5. Cross-extension SHA-256 artifact isolation on shared SQLite DB
+    const sharedBytes = Buffer.from('%PDF-1.4 identical-bytes').toString('base64');
+    const artA = await srv.call('/api/v1/extensions/dexa/artifacts', jsonOpts({
+      entity_type: 'scan', entity_ref: 's1', filename: 'dexa.pdf', mime_type: 'application/pdf', data_base64: sharedBytes,
+    }));
+    const artB = await srv.call('/api/v1/extensions/blood-tests/artifacts', jsonOpts({
+      entity_type: 'panel', entity_ref: 'p1', filename: 'labs.pdf', mime_type: 'application/pdf', data_base64: sharedBytes,
+    }));
+    assert.equal(artA.status, 201);
+    assert.equal(artB.status, 201);
+
+    const getA = await srv.call(`/api/v1/extensions/dexa/artifacts/${artA.json.sha256}`);
+    const getB = await srv.call(`/api/v1/extensions/blood-tests/artifacts/${artB.json.sha256}`);
+    assert.equal(getA.status, 200);
+    assert.equal(getB.status, 200);
+    assert.equal(getA.raw, '%PDF-1.4 identical-bytes');
+    assert.equal(getB.raw, '%PDF-1.4 identical-bytes');
+  } finally {
+    await srv.stop();
+  }
+});

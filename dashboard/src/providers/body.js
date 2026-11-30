@@ -71,6 +71,10 @@ async function byDay(dd, off, from, to) {
     map.get(day).avg7 = n ? Number((sum / n).toFixed(2)) : null;
     map.get(day).n_days = n;
   }
+  // Drop the 6-day lookback padding rows outside the requested [from, to] range.
+  for (const key of Array.from(map.keys())) {
+    if (key < from) map.delete(key);
+  }
   return map;
 }
 

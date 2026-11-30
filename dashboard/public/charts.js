@@ -138,10 +138,10 @@
       : series;
     const lb = bounds(leftSeries, 'left') || { min: 0, max: 1 };
     const leftMin = spec.yMin !== undefined ? spec.yMin : (lb.min < 0 ? lb.min * 1.1 : 0);
-    const leftMax = spec.yMax !== undefined ? spec.yMax : lb.max * 1.1;
+    const leftMax = spec.yMax !== undefined ? spec.yMax : (lb.max > 0 ? lb.max * 1.1 : 0);
     const rb = bounds(series, 'right');
     const rightMin = rb ? (rb.min < 0 ? rb.min * 1.1 : 0) : 0;
-    const rightMax = rb ? rb.max * 1.1 : 1;
+    const rightMax = rb ? (rb.max > 0 ? rb.max * 1.1 : 0) : 1;
 
     const xAt = (i) => pad.l + (labels.length === 1 ? sw / 2 : (sw * i) / (labels.length - 1));
     const yLeft = (v) => pad.t + sh * (1 - (v - leftMin) / (leftMax - leftMin || 1));
@@ -295,7 +295,9 @@
     ctx.fillStyle = theme.dim;
     ctx.font = '10px JetBrains Mono, monospace';
     ctx.textAlign = 'center';
-    const marks = labels.length > 2 ? [0, Math.floor((labels.length - 1) / 2), labels.length - 1] : [0];
+    const marks = labels.length > 2
+      ? [0, Math.floor((labels.length - 1) / 2), labels.length - 1]
+      : (labels.length === 2 ? [0, 1] : [0]);
     for (const i of marks) {
       ctx.fillText(String(labels[i]).slice(5), xAt(i), pad.t + sh + 16);
     }

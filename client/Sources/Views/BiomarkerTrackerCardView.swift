@@ -12,6 +12,7 @@ struct BiomarkerTrackerCardView: View {
     @AppStorage("cardCollapsed_ext_blood") private var isCollapsed = false
     @State private var expandedCode: String?
     @State private var showMarkerPicker = false
+    @State private var pinnedCodesBeforePicker: [String] = []
 
     var body: some View {
         CollapsibleCard(
@@ -33,6 +34,7 @@ struct BiomarkerTrackerCardView: View {
             },
             headerTrailing: {
                 Button {
+                    pinnedCodesBeforePicker = extensionStore.pinnedBloodCodes
                     showMarkerPicker = true
                 } label: {
                     Image(systemName: "slider.horizontal.3")
@@ -58,7 +60,11 @@ struct BiomarkerTrackerCardView: View {
                 }
             }
         }
-        .sheet(isPresented: $showMarkerPicker, onDismiss: onRefreshRequested) {
+        .sheet(isPresented: $showMarkerPicker, onDismiss: {
+            if extensionStore.pinnedBloodCodes != pinnedCodesBeforePicker {
+                onRefreshRequested()
+            }
+        }) {
             NavigationStack {
                 List(summary.availableMarkers) { item in
                     let isPinned = extensionStore.pinnedBloodCodes.contains(item.code)
@@ -152,7 +158,9 @@ struct BiomarkerTrackerCardView: View {
             .buttonStyle(.plain)
 
             // Horizontal bullet range indicator
-            rangeBulletBar(marker, tint: tint)
+            if marker.latestValue != nil {
+                rangeBulletBar(marker, tint: tint)
+            }
 
             // Expanded longitudinal trendline
             if isExpanded && marker.history.count >= 2 {
@@ -198,14 +206,23 @@ struct BiomarkerTrackerCardView: View {
                     .fill(AppTheme.Colors.trackFill)
                     .frame(height: 6)
 
-                if let optHigh = marker.optimalHigh {
-                    let optLo = marker.directionality == "lower_better" ? lo : (marker.optimalLow ?? lo)
+                if marker.optimalLow != nil || marker.optimalHigh != nil {
+                    let optLo: Double = {
+                        if marker.directionality == "lower_better" { return lo }
+                        return marker.optimalLow ?? lo
+                    }()
+                    let optHi: Double = {
+                        if marker.directionality == "higher_better" { return hi }
+                        return marker.optimalHigh ?? hi
+                    }()
                     let x0 = norm(optLo)
-                    let x1 = norm(optHigh)
-                    Capsule()
-                        .fill(AppTheme.Colors.emerald.opacity(0.32))
-                        .frame(width: max(x1 - x0, 6), height: 6)
-                        .offset(x: x0)
+                    let x1 = norm(optHi)
+                    if x1 > x0 {
+                        Capsule()
+                            .fill(AppTheme.Colors.emerald.opacity(0.32))
+                            .frame(width: max(x1 - x0, 6), height: 6)
+                            .offset(x: x0)
+                    }
                 }
 
                 Circle()

@@ -6,10 +6,61 @@ const sqlite3 = require('sqlite3').verbose();
 const { open } = require('sqlite');
 
 const openHandles = new Map();
+const writeQueues = new WeakMap();
+
+/**
+ * Create an Error with an HTTP statusCode for clean 4xx route handling.
+ */
+function httpError(statusCode, message) {
+    const err = new Error(message);
+    err.statusCode = statusCode;
+    return err;
+}
+
+/**
+ * Serialize writes per SQLite handle and wrap in a safe BEGIN IMMEDIATE / COMMIT / ROLLBACK
+ * transaction. Prevents `cannot start a transaction within a transaction` when multiple
+ * extensions share one SQLite file, and avoids masking errors with spurious ROLLBACKs.
+ */
+function withTransaction(db, fn) {
+    const prev = writeQueues.get(db) || Promise.resolve();
+    let release;
+    const gate = new Promise((resolve) => {
+        release = resolve;
+    });
+    const tail = prev.then(() => gate);
+    writeQueues.set(db, tail);
+
+    return prev.then(async () => {
+        let inTransaction = false;
+        try {
+            await db.exec('BEGIN IMMEDIATE');
+            inTransaction = true;
+            const result = await fn();
+            await db.exec('COMMIT');
+            inTransaction = false;
+            return result;
+        } catch (err) {
+            if (inTransaction) {
+                try {
+                    await db.exec('ROLLBACK');
+                } catch (_) {
+                    // Preserve original error if rollback fails.
+                }
+            }
+            throw err;
+        } finally {
+            release();
+            if (writeQueues.get(db) === tail) {
+                writeQueues.delete(db);
+            }
+        }
+    });
+}
 
 /**
  * Open (or reuse) a SQLite handle for an extension database path.
- * Multiple extensions may share one SQLite file (e.g. tom_health.db) or each
+ * Multiple extensions may share one SQLite file (e.g. health_extensions.sqlite) or each
  * point at its own file. Read-only mode opens with OPEN_READONLY and returns
  * null if the file does not exist yet.
  */
@@ -92,8 +143,21 @@ function sendWithEtag(request, reply, payload) {
     return reply.send(payload);
 }
 
+/**
+ * Strict Gregorian YYYY-MM-DD validation (rejects impossible dates like 2026-02-31 or 9999-99-99).
+ */
 function isIsoDate(value) {
-    return typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value);
+    if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+    const y = Number(value.slice(0, 4));
+    const m = Number(value.slice(5, 7));
+    const d = Number(value.slice(8, 10));
+    if (y < 1900 || y > 2200 || m < 1 || m > 12 || d < 1 || d > 31) return false;
+    const dt = new Date(Date.UTC(y, m - 1, d));
+    return (
+        dt.getUTCFullYear() === y &&
+        dt.getUTCMonth() === m - 1 &&
+        dt.getUTCDate() === d
+    );
 }
 
 function numOrNull(value) {
@@ -108,7 +172,16 @@ function round(value, digits = 2) {
     return Math.round(Number(value) * factor) / factor;
 }
 
+function safeDiff(a, b, digits = 2) {
+    const na = numOrNull(a);
+    const nb = numOrNull(b);
+    if (na === null || nb === null) return null;
+    return round(na - nb, digits);
+}
+
 module.exports = {
+    httpError,
+    withTransaction,
     openExtensionDb,
     closeAllExtensionDbs,
     tableExists,
@@ -118,4 +191,5 @@ module.exports = {
     isIsoDate,
     numOrNull,
     round,
+    safeDiff,
 };

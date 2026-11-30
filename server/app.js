@@ -608,7 +608,6 @@ fastify.get('/api/v1/health-sync/stats', async (request, reply) => {
 
     const rawTimeScale = request.query.timeScale;
     const timeScale = rawTimeScale === undefined ? 'days' : rawTimeScale;
-    const db = await getDb();
 
     const whereClause = scope === 'all'
         ? 'record_count > 0'
@@ -650,6 +649,7 @@ fastify.get('/api/v1/health-sync/stats', async (request, reply) => {
     }
 
     try {
+        const db = await getDb();
         const rows = await db.all(query, ...params);
 
         const aggregated = new Map();

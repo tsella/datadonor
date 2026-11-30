@@ -1,6 +1,8 @@
 'use strict';
 const crypto = require('crypto');
 const {
+    httpError,
+    withTransaction,
     tableExists,
     tableColumns,
     isIsoDate,
@@ -401,7 +403,14 @@ function createNutritionExtension({ db, mode, artifactsDir }) {
             }
 
             // Meal entry ingest
-            const day = isIsoDate(body?.day) ? body.day : todayIsoLocal();
+            let day;
+            if (body?.day === undefined || body?.day === null || body?.day === '') {
+                day = todayIsoLocal();
+            } else if (isIsoDate(body.day)) {
+                day = body.day;
+            } else {
+                throw httpError(400, 'day must be a valid ISO date (YYYY-MM-DD)');
+            }
             const meal = typeof body?.meal === 'string' ? body.meal.trim().toLowerCase() : 'snack';
             const source = typeof body?.source === 'string' ? body.source.trim().toLowerCase() : 'manual';
             const confidence = typeof body?.confidence === 'string' ? body.confidence.trim().toLowerCase() : 'medium';
@@ -441,68 +450,119 @@ function createNutritionExtension({ db, mode, artifactsDir }) {
             }
 
             const cols = await tableColumns(db, 'meal_log');
-            if (cols.has('client_entry_uuid')) {
-                const res = await db.run(
-                    `INSERT INTO meal_log
-                        (client_entry_uuid, day, eaten_at, logged_at, meal, description, kcal, kcal_low, kcal_high,
-                         protein_g, carbs_g, fat_g, fiber_g, saturated_fat_g, sodium_mg, alcohol_g,
-                         macros_complete, source, confidence, artifact_sha256, notes, updated_at, deleted_at)
-                     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,CURRENT_TIMESTAMP,NULL)
-                     ON CONFLICT(client_entry_uuid) DO UPDATE SET
-                        day=excluded.day, meal=excluded.meal, description=excluded.description,
-                        kcal=excluded.kcal, protein_g=excluded.protein_g, carbs_g=excluded.carbs_g, fat_g=excluded.fat_g,
-                        macros_complete=excluded.macros_complete, source=excluded.source, confidence=excluded.confidence,
-                        notes=excluded.notes, updated_at=CURRENT_TIMESTAMP, deleted_at=NULL`,
-                    [
-                        clientUuid, day, body.eaten_at || loggedAt, loggedAt, meal, description, kcal,
-                        numOrNull(body.kcal_low), numOrNull(body.kcal_high), p, c, f,
-                        numOrNull(body.fiber_g), numOrNull(body.saturated_fat_g), numOrNull(body.sodium_mg), numOrNull(body.alcohol_g),
-                        macrosComplete, source, confidence, body.artifact_sha256 || null, body.notes || null,
-                    ],
-                );
-                const row = await db.get(`SELECT id FROM meal_log WHERE client_entry_uuid = ?`, [clientUuid]);
-                return { status: 'upserted', id: String(row?.id || res.lastID), client_entry_uuid: clientUuid, day };
-            }
+            return await withTransaction(db, async () => {
+                if (cols.has('client_entry_uuid')) {
+                    const res = await db.run(
+                        `INSERT INTO meal_log
+                            (client_entry_uuid, day, eaten_at, logged_at, meal, description, kcal, kcal_low, kcal_high,
+                             protein_g, carbs_g, fat_g, fiber_g, saturated_fat_g, sodium_mg, alcohol_g,
+                             macros_complete, source, confidence, artifact_sha256, notes, updated_at, deleted_at)
+                         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,CURRENT_TIMESTAMP,NULL)
+                         ON CONFLICT(client_entry_uuid) DO UPDATE SET
+                            day=excluded.day, meal=excluded.meal, description=excluded.description,
+                            kcal=excluded.kcal, protein_g=excluded.protein_g, carbs_g=excluded.carbs_g, fat_g=excluded.fat_g,
+                            macros_complete=excluded.macros_complete, source=excluded.source, confidence=excluded.confidence,
+                            notes=excluded.notes, updated_at=CURRENT_TIMESTAMP, deleted_at=NULL`,
+                        [
+                            clientUuid, day, body.eaten_at || loggedAt, loggedAt, meal, description, kcal,
+                            numOrNull(body.kcal_low), numOrNull(body.kcal_high), p, c, f,
+                            numOrNull(body.fiber_g), numOrNull(body.saturated_fat_g), numOrNull(body.sodium_mg), numOrNull(body.alcohol_g),
+                            macrosComplete, source, confidence, body.artifact_sha256 || null, body.notes || null,
+                        ],
+                    );
+                    const row = await db.get(`SELECT id FROM meal_log WHERE client_entry_uuid = ?`, [clientUuid]);
+                    return { status: 'upserted', id: String(row?.id || res.lastID), client_entry_uuid: clientUuid, day };
+                }
 
-            const res = await db.run(
-                `INSERT INTO meal_log (day, logged_at, meal, description, kcal, protein_g, carbs_g, fat_g, source, confidence, image_path, notes)
-                 VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
-                [day, loggedAt, meal, description, kcal, p, c, f, source, confidence, body.image_path || null, body.notes || null],
-            );
-            return { status: 'created', id: String(res.lastID), day };
+                const res = await db.run(
+                    `INSERT INTO meal_log (day, logged_at, meal, description, kcal, protein_g, carbs_g, fat_g, source, confidence, image_path, notes)
+                     VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
+                    [day, loggedAt, meal, description, kcal, p, c, f, source, confidence, body.image_path || null, body.notes || null],
+                );
+                return { status: 'created', id: String(res.lastID), day };
+            });
         },
 
         async patchRecord(id, body) {
             if (mode !== 'readwrite') {
-                const err = new Error('Extension is configured as read-only');
-                err.statusCode = 403;
-                throw err;
+                throw httpError(403, 'Extension is configured as read-only');
+            }
+            if (!body || typeof body !== 'object') {
+                throw httpError(400, 'Request body must be a JSON object');
             }
             const cols = await tableColumns(db, 'meal_log');
-            const allowed = ['day', 'meal', 'description', 'kcal', 'protein_g', 'carbs_g', 'fat_g', 'confidence', 'notes'];
             const updates = [];
             const params = [];
-            for (const k of allowed) {
-                if (Object.hasOwn(body, k) && cols.has(k)) {
-                    updates.push(`${k} = ?`);
-                    params.push(body[k]);
+            let macroFieldChanged = false;
+
+            if (Object.hasOwn(body, 'day') && cols.has('day')) {
+                if (!isIsoDate(body.day)) throw httpError(400, 'day must be an ISO date (YYYY-MM-DD)');
+                updates.push('day = ?');
+                params.push(body.day);
+            }
+            if (Object.hasOwn(body, 'meal') && cols.has('meal')) {
+                if (!VALID_MEALS.has(body.meal)) {
+                    throw httpError(422, `Invalid meal: ${body.meal}. Allowed: ${Array.from(VALID_MEALS).join(', ')}`);
+                }
+                updates.push('meal = ?');
+                params.push(body.meal);
+            }
+            if (Object.hasOwn(body, 'description') && cols.has('description')) {
+                const desc = typeof body.description === 'string' ? body.description.trim() : '';
+                if (!desc) throw httpError(400, 'description must be a non-empty string');
+                updates.push('description = ?');
+                params.push(desc);
+            }
+            for (const numCol of ['kcal', 'protein_g', 'carbs_g', 'fat_g']) {
+                if (Object.hasOwn(body, numCol) && cols.has(numCol)) {
+                    const n = numOrNull(body[numCol]);
+                    if (n === null || n < 0) {
+                        throw httpError(400, `${numCol} must be a non-negative number`);
+                    }
+                    updates.push(`${numCol} = ?`);
+                    params.push(n);
+                    macroFieldChanged = true;
                 }
             }
+            if (Object.hasOwn(body, 'confidence') && cols.has('confidence')) {
+                if (!VALID_CONFIDENCE.has(body.confidence)) {
+                    throw httpError(422, `Invalid confidence: ${body.confidence}. Allowed: ${Array.from(VALID_CONFIDENCE).join(', ')}`);
+                }
+                updates.push('confidence = ?');
+                params.push(body.confidence);
+            }
+            if (Object.hasOwn(body, 'notes') && cols.has('notes')) {
+                updates.push('notes = ?');
+                params.push(body.notes === null ? null : String(body.notes));
+            }
             if (!updates.length) {
-                const err = new Error('No patchable fields provided');
-                err.statusCode = 400;
-                throw err;
+                throw httpError(400, 'No patchable fields provided');
             }
-            if (cols.has('updated_at')) updates.push('updated_at = CURRENT_TIMESTAMP');
-            params.push(id);
+
             const whereNotDeleted = cols.has('deleted_at') ? 'AND deleted_at IS NULL' : '';
-            const res = await db.run(`UPDATE meal_log SET ${updates.join(', ')} WHERE id = ? ${whereNotDeleted}`, params);
-            if (!res.changes) {
-                const err = new Error('Meal entry not found');
-                err.statusCode = 404;
-                throw err;
-            }
-            return { status: 'updated', id: String(id) };
+            return await withTransaction(db, async () => {
+                if (macroFieldChanged && cols.has('macros_complete')) {
+                    const current = await db.get(
+                        `SELECT kcal, protein_g, carbs_g, fat_g FROM meal_log WHERE id = ? ${whereNotDeleted}`,
+                        [id],
+                    );
+                    if (!current) throw httpError(404, 'Meal entry not found');
+                    const effKcal = Object.hasOwn(body, 'kcal') ? numOrNull(body.kcal) : (numOrNull(current.kcal) ?? 0);
+                    const effP = Object.hasOwn(body, 'protein_g') ? numOrNull(body.protein_g) : (numOrNull(current.protein_g) ?? 0);
+                    const effC = Object.hasOwn(body, 'carbs_g') ? numOrNull(body.carbs_g) : (numOrNull(current.carbs_g) ?? 0);
+                    const effF = Object.hasOwn(body, 'fat_g') ? numOrNull(body.fat_g) : (numOrNull(current.fat_g) ?? 0);
+                    const macrosComplete = (effKcal > 50 && effP === 0 && effC === 0 && effF === 0) ? 0 : 1;
+                    updates.push('macros_complete = ?');
+                    params.push(macrosComplete);
+                }
+                if (cols.has('updated_at')) updates.push('updated_at = CURRENT_TIMESTAMP');
+                params.push(id);
+                const res = await db.run(`UPDATE meal_log SET ${updates.join(', ')} WHERE id = ? ${whereNotDeleted}`, params);
+                if (!res.changes) {
+                    throw httpError(404, 'Meal entry not found');
+                }
+                return { status: 'updated', id: String(id) };
+            });
         },
 
         async deleteRecord(id) {
@@ -512,9 +572,11 @@ function createNutritionExtension({ db, mode, artifactsDir }) {
                 throw err;
             }
             const cols = await tableColumns(db, 'meal_log');
-            const res = cols.has('deleted_at')
-                ? await db.run(`UPDATE meal_log SET deleted_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND deleted_at IS NULL`, [id])
-                : await db.run(`DELETE FROM meal_log WHERE id = ?`, [id]);
+            const res = await withTransaction(db, () =>
+                cols.has('deleted_at')
+                    ? db.run(`UPDATE meal_log SET deleted_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND deleted_at IS NULL`, [id])
+                    : db.run(`DELETE FROM meal_log WHERE id = ?`, [id]),
+            );
             if (!res.changes) {
                 const err = new Error('Meal entry not found');
                 err.statusCode = 404;

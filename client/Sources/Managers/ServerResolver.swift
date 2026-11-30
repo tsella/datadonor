@@ -2,6 +2,10 @@ import Foundation
 import Security
 import UIKit
 
+extension Notification.Name {
+    static let ownSomaCredentialsDidChange = Notification.Name("la.tsel.ownsoma.credentialsDidChange")
+}
+
 /// Single source of truth for "which server should we talk to?" and server credentials.
 ///
 /// Previously the dashboard, the sync button, and the background task each answered this
@@ -135,11 +139,17 @@ enum ServerResolver {
 
     @discardableResult
     static func saveApiKey(_ newValue: String) -> Bool {
-        saveApiKey(
+        let ok = saveApiKey(
             newValue,
             deleteItem: { SecItemDelete($0) },
             addItem: { SecItemAdd($0, nil) }
         )
+        if ok {
+            DispatchQueue.main.async {
+                NotificationCenter.default.post(name: .ownSomaCredentialsDidChange, object: nil)
+            }
+        }
+        return ok
     }
 
     @discardableResult

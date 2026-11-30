@@ -49,108 +49,135 @@ async function createExtensionRegistry({ config, baseDir, getCoreDb, logger }) {
         logger.info(`🧩 Extension "${extId}" active (${mode}) -> ${resolvedDbPath}`);
     }
 
-    function registerRoutes(fastify) {
-        // 1. Extension discovery catalog
-        fastify.get('/api/v1/extensions', async (request, reply) => {
-            const list = [];
-            for (const ext of active.values()) {
-                const coverage = await ext.getCoverage();
-                list.push({
-                    id: ext.id,
-                    schema_version: ext.schemaVersion,
-                    display_name: ext.displayName,
-                    mode: ext.mode,
-                    capabilities: ext.capabilities,
-                    coverage,
-                    ui_cards: ext.uiCards,
-                    links: {
-                        schema: `/api/v1/extensions/${ext.id}/schema`,
-                        summary: `/api/v1/extensions/${ext.id}/summary`,
-                        records: `/api/v1/extensions/${ext.id}/records`,
-                        artifacts: `/api/v1/extensions/${ext.id}/artifacts`,
-                    },
-                });
-            }
-            return sendWithEtag(request, reply, { protocol_version: '1.0', extensions: list });
-        });
+    function sendRouteError(reply, err) {
+        const status = Number.isInteger(err && err.statusCode) && err.statusCode >= 400 && err.statusCode < 500
+            ? err.statusCode
+            : 500;
+        if (status >= 500) {
+            logger.error(`Extension route error: ${err && err.stack ? err.stack : err}`);
+            return reply.status(500).send({ error: 'Internal server error' });
+        }
+        return reply.status(status).send({ error: err.message });
+    }
 
-        function resolveExt(extId, reply) {
+    function registerRoutes(fastify) {
+        function resolveExt(extId, reply, { requireWritable = false } = {}) {
             const ext = active.get(extId);
             if (!ext) {
                 reply.status(404).send({ error: `Extension "${extId}" is not active on this server` });
                 return null;
             }
+            if (requireWritable && ext.mode !== 'readwrite') {
+                reply.status(403).send({ error: 'Extension is configured as read-only' });
+                return null;
+            }
             return ext;
         }
+
+        // 1. Extension discovery catalog
+        fastify.get('/api/v1/extensions', async (request, reply) => {
+            try {
+                const list = [];
+                for (const ext of active.values()) {
+                    const coverage = await ext.getCoverage();
+                    list.push({
+                        id: ext.id,
+                        schema_version: ext.schemaVersion,
+                        display_name: ext.displayName,
+                        mode: ext.mode,
+                        capabilities: ext.capabilities,
+                        coverage,
+                        ui_cards: ext.uiCards,
+                        links: {
+                            schema: `/api/v1/extensions/${ext.id}/schema`,
+                            summary: `/api/v1/extensions/${ext.id}/summary`,
+                            records: `/api/v1/extensions/${ext.id}/records`,
+                            artifacts: `/api/v1/extensions/${ext.id}/artifacts`,
+                        },
+                    });
+                }
+                return sendWithEtag(request, reply, { protocol_version: '1.0', extensions: list });
+            } catch (err) {
+                return sendRouteError(reply, err);
+            }
+        });
 
         // 2. Self-describing schema
         fastify.get('/api/v1/extensions/:extId/schema', async (request, reply) => {
             const ext = resolveExt(request.params.extId, reply);
             if (!ext) return;
-            return sendWithEtag(request, reply, ext.getSchema());
+            try {
+                return sendWithEtag(request, reply, ext.getSchema());
+            } catch (err) {
+                return sendRouteError(reply, err);
+            }
         });
 
         // 3. Pre-shaped iOS card summary
         fastify.get('/api/v1/extensions/:extId/summary', async (request, reply) => {
             const ext = resolveExt(request.params.extId, reply);
             if (!ext) return;
-            const payload = await ext.getSummary(request.query || {});
-            return sendWithEtag(request, reply, payload);
+            try {
+                const payload = await ext.getSummary(request.query || {});
+                return sendWithEtag(request, reply, payload);
+            } catch (err) {
+                return sendRouteError(reply, err);
+            }
         });
 
         // 4. Paginated / filtered record query
         fastify.get('/api/v1/extensions/:extId/records', async (request, reply) => {
             const ext = resolveExt(request.params.extId, reply);
             if (!ext) return;
-            const payload = await ext.getRecords(request.query || {});
-            return sendWithEtag(request, reply, payload);
+            try {
+                const payload = await ext.getRecords(request.query || {});
+                return sendWithEtag(request, reply, payload);
+            } catch (err) {
+                return sendRouteError(reply, err);
+            }
         });
 
         // 5. Validated record ingest / upsert
         fastify.post('/api/v1/extensions/:extId/records', async (request, reply) => {
-            const ext = resolveExt(request.params.extId, reply);
+            const ext = resolveExt(request.params.extId, reply, { requireWritable: true });
             if (!ext) return;
             const dryRun = String(request.query?.dry_run || '').toLowerCase() === 'true' || request.query?.dry_run === '1';
             try {
                 const result = await ext.ingestRecord(request.body, { dryRun });
                 return reply.status(dryRun ? 200 : 201).send(result);
             } catch (err) {
-                const status = err.statusCode || 500;
-                return reply.status(status).send({ error: err.message });
+                return sendRouteError(reply, err);
             }
         });
 
         // 6. In-place record correction
         fastify.patch('/api/v1/extensions/:extId/records/:id', async (request, reply) => {
-            const ext = resolveExt(request.params.extId, reply);
+            const ext = resolveExt(request.params.extId, reply, { requireWritable: true });
             if (!ext) return;
             try {
                 const result = await ext.patchRecord(request.params.id, request.body || {});
                 return reply.send(result);
             } catch (err) {
-                return reply.status(err.statusCode || 500).send({ error: err.message });
+                return sendRouteError(reply, err);
             }
         });
 
         // 7. Soft delete
         fastify.delete('/api/v1/extensions/:extId/records/:id', async (request, reply) => {
-            const ext = resolveExt(request.params.extId, reply);
+            const ext = resolveExt(request.params.extId, reply, { requireWritable: true });
             if (!ext) return;
             try {
                 const result = await ext.deleteRecord(request.params.id);
                 return reply.send(result);
             } catch (err) {
-                return reply.status(err.statusCode || 500).send({ error: err.message });
+                return sendRouteError(reply, err);
             }
         });
 
         // 8. Content-addressed artifact upload & retrieval
         fastify.post('/api/v1/extensions/:extId/artifacts', async (request, reply) => {
-            const ext = resolveExt(request.params.extId, reply);
+            const ext = resolveExt(request.params.extId, reply, { requireWritable: true });
             if (!ext) return;
-            if (ext.mode !== 'readwrite') {
-                return reply.status(403).send({ error: 'Extension is configured as read-only' });
-            }
             const body = request.body || {};
             try {
                 const stored = await storeArtifact({
@@ -165,27 +192,32 @@ async function createExtensionRegistry({ config, baseDir, getCoreDb, logger }) {
                 });
                 return reply.status(201).send(stored);
             } catch (err) {
-                return reply.status(err.statusCode || 500).send({ error: err.message });
+                return sendRouteError(reply, err);
             }
         });
 
         fastify.get('/api/v1/extensions/:extId/artifacts/:sha256', async (request, reply) => {
             const ext = resolveExt(request.params.extId, reply);
             if (!ext) return;
-            const found = await getArtifact({
-                db: ext._db,
-                artifactsDir: ext.artifactsDir,
-                extensionId: ext.id,
-                sha256: request.params.sha256,
-            });
-            if (!found) {
-                return reply.status(404).send({ error: 'Artifact not found' });
+            try {
+                const found = await getArtifact({
+                    db: ext._db,
+                    artifactsDir: ext.artifactsDir,
+                    extensionId: ext.id,
+                    sha256: request.params.sha256,
+                });
+                if (!found) {
+                    return reply.status(404).send({ error: 'Artifact not found' });
+                }
+                reply.header('Content-Type', found.meta.mime_type);
+                reply.header('X-Content-Type-Options', 'nosniff');
+                if (found.meta.filename) {
+                    reply.header('Content-Disposition', `inline; filename="${found.meta.filename}"`);
+                }
+                return reply.send(found.buffer);
+            } catch (err) {
+                return sendRouteError(reply, err);
             }
-            reply.header('Content-Type', found.meta.mime_type);
-            if (found.meta.filename) {
-                reply.header('Content-Disposition', `inline; filename="${found.meta.filename}"`);
-            }
-            return reply.send(found.buffer);
         });
     }
 

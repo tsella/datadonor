@@ -1,6 +1,8 @@
 'use strict';
 const crypto = require('crypto');
 const {
+    httpError,
+    withTransaction,
     tableExists,
     tableColumns,
     isIsoDate,
@@ -469,16 +471,15 @@ function createBloodTestsExtension({ db, mode, artifactsDir }) {
 
             // Support registering biomarker catalog definitions directly
             if (body && body.entity === 'biomarkers' && Array.isArray(body.biomarkers)) {
+                for (const b of body.biomarkers) {
+                    if (!b || typeof b !== 'object' || !b.code || !b.name) {
+                        throw httpError(400, 'Biomarker definition requires code and name');
+                    }
+                }
                 if (dryRun) return { dry_run: true, count: body.biomarkers.length };
                 const cols = await tableColumns(db, 'biomarkers');
-                await db.exec('BEGIN IMMEDIATE');
-                try {
+                await withTransaction(db, async () => {
                     for (const b of body.biomarkers) {
-                        if (!b.code || !b.name) {
-                            const err = new Error('Biomarker definition requires code and name');
-                            err.statusCode = 400;
-                            throw err;
-                        }
                         const dir = inferDirectionality(b.code, b.directionality);
                         if (cols.has('canonical_unit')) {
                             await db.run(
@@ -501,11 +502,7 @@ function createBloodTestsExtension({ db, mode, artifactsDir }) {
                             );
                         }
                     }
-                    await db.exec('COMMIT');
-                } catch (err) {
-                    await db.exec('ROLLBACK');
-                    throw err;
-                }
+                });
                 return { status: 'upserted', entity: 'biomarkers', count: body.biomarkers.length };
             }
 
@@ -521,6 +518,9 @@ function createBloodTestsExtension({ db, mode, artifactsDir }) {
             const unknownCodes = [];
             const parsedItems = [];
             for (const item of items) {
+                if (!item || typeof item !== 'object') {
+                    throw httpError(400, 'Each result entry must be a JSON object');
+                }
                 const code = typeof item.biomarker_code === 'string' ? item.biomarker_code.trim() : '';
                 if (!knownByCode.has(code)) {
                     unknownCodes.push(code || '<empty>');
@@ -573,10 +573,13 @@ function createBloodTestsExtension({ db, mode, artifactsDir }) {
 
             const flavor = await detectFlavor();
             const panelId = body.id || crypto.randomUUID();
+            const VALID_PANEL_STATUS = new Set(['complete', 'partial', 'stub']);
             const panelStatus = parsedItems.length === 0 ? 'stub' : (body.panel_status || 'complete');
+            if (!VALID_PANEL_STATUS.has(panelStatus)) {
+                throw httpError(422, `Invalid panel_status: ${panelStatus}. Allowed: complete, partial, stub`);
+            }
 
-            await db.exec('BEGIN IMMEDIATE');
-            try {
+            return await withTransaction(db, async () => {
                 if (flavor === 'v2') {
                     const extReportId = body.external_report_id || '';
                     const existing = await db.get(
@@ -610,7 +613,6 @@ function createBloodTestsExtension({ db, mode, artifactsDir }) {
                             [crypto.randomUUID(), effectivePanelId, p.code, p.value, p.qualifier, p.raw_value_text, p.raw_unit, p.unit_verified, p.lab_ref_low, p.lab_ref_high, p.assay_method, p.raw_status, p.computed_band],
                         );
                     }
-                    await db.exec('COMMIT');
                     return { status: 'upserted', panel_id: effectivePanelId, result_count: parsedItems.length };
                 }
 
@@ -629,12 +631,8 @@ function createBloodTestsExtension({ db, mode, artifactsDir }) {
                         [pRow.id, p.meta.id, p.value, p.raw_status],
                     );
                 }
-                await db.exec('COMMIT');
                 return { status: 'upserted', panel_id: String(pRow.id), result_count: parsedItems.length };
-            } catch (err) {
-                await db.exec('ROLLBACK');
-                throw err;
-            }
+            });
         },
 
         async patchRecord(id, body) {
@@ -659,32 +657,52 @@ function createBloodTestsExtension({ db, mode, artifactsDir }) {
                 updates.push('raw_unit = ?');
                 params.push(body.raw_unit);
             }
+            let parsedValue = null;
             if (Object.hasOwn(body, 'value')) {
-                const parsed = parseQualifiedValue(body.value);
-                if (!parsed) {
-                    const err = new Error('Invalid value');
-                    err.statusCode = 400;
-                    throw err;
+                parsedValue = parseQualifiedValue(body.value);
+                if (!parsedValue) {
+                    throw httpError(400, 'Invalid value');
                 }
-                updates.push('value = ?', 'qualifier = ?', 'raw_value_text = ?');
-                params.push(parsed.value, parsed.qualifier, parsed.rawText);
             }
-            if (!updates.length) {
-                const err = new Error('No patchable fields provided');
-                err.statusCode = 400;
-                throw err;
+            if (!updates.length && !parsedValue) {
+                throw httpError(400, 'No patchable fields provided');
             }
-            params.push(id);
-            const res = await db.run(
-                `UPDATE lab_results SET ${updates.join(', ')}, updated_at = CURRENT_TIMESTAMP WHERE id = ?`,
-                params,
-            );
-            if (!res.changes) {
-                const err = new Error('Result not found');
-                err.statusCode = 404;
-                throw err;
-            }
-            return { status: 'updated', id };
+            return await withTransaction(db, async () => {
+                if (parsedValue) {
+                    const existing = await db.get(
+                        `SELECT r.biomarker_code, r.lab_ref_low, r.lab_ref_high,
+                                b.directionality, b.optimal_low, b.optimal_high
+                         FROM lab_results r
+                         LEFT JOIN biomarkers b ON b.code = r.biomarker_code
+                         WHERE r.id = ?`,
+                        [id],
+                    );
+                    if (!existing) {
+                        throw httpError(404, 'Result not found');
+                    }
+                    const dir = inferDirectionality(existing.biomarker_code, existing.directionality);
+                    const newBand = computeBand({
+                        value: parsedValue.value,
+                        qualifier: parsedValue.qualifier,
+                        directionality: dir,
+                        labRefLow: numOrNull(existing.lab_ref_low),
+                        labRefHigh: numOrNull(existing.lab_ref_high),
+                        optLow: numOrNull(existing.optimal_low),
+                        optHigh: numOrNull(existing.optimal_high),
+                    });
+                    updates.push('value = ?', 'qualifier = ?', 'raw_value_text = ?', 'computed_band = ?');
+                    params.push(parsedValue.value, parsedValue.qualifier, parsedValue.rawText, newBand);
+                }
+                params.push(id);
+                const res = await db.run(
+                    `UPDATE lab_results SET ${updates.join(', ')}, updated_at = CURRENT_TIMESTAMP WHERE id = ?`,
+                    params,
+                );
+                if (!res.changes) {
+                    throw httpError(404, 'Result not found');
+                }
+                return { status: 'updated', id };
+            });
         },
 
         async deleteRecord(id) {

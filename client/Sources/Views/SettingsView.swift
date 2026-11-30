@@ -12,6 +12,7 @@ struct SettingsView: View {
     @EnvironmentObject private var serverDiscoveryManager: ServerDiscoveryManager
     @EnvironmentObject private var healthQueryManager: HealthQueryManager
     @EnvironmentObject private var syncEngine: SyncEngine
+    @EnvironmentObject private var extensionStore: ExtensionStore
     
     @State private var apiKey: String = ServerResolver.loadApiKey()
     @State private var draftCustomServerURL: String = ""
@@ -293,13 +294,22 @@ struct SettingsView: View {
             .ignoresSafeArea()
         }
         .sheet(isPresented: $isShowingCardPicker) {
-            DashboardCardPickerSheet(preferences: cardPreferencesBinding)
-                .presentationDetents([.medium, .large])
+            DashboardCardPickerSheet(
+                preferences: cardPreferencesBinding,
+                extensionStore: extensionStore
+            )
+            .presentationDetents([.medium, .large])
         }
         .sheet(isPresented: $isShowingGaitProfile) {
             let cachedGait = VitalsSnapshotCache().load()?.gait
+            let baseDetected = cachedGait?.detectedBodyProfile ?? .empty
+            let effectiveDetected = baseDetected.applying(
+                dexaBodyFatPercent: extensionStore.dexaSummary?.biaCalibration?.calibratedFatPct
+                    ?? extensionStore.dexaSummary?.latest?.fatPct,
+                dexaWeightKg: extensionStore.dexaSummary?.latest?.weightKg
+            )
             GaitBodyProfileSheet(
-                detected: cachedGait?.detectedBodyProfile ?? .empty,
+                detected: effectiveDetected,
                 summaryPreview: cachedGait,
                 overrides: gaitOverridesBinding
             )

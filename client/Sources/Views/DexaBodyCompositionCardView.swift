@@ -28,19 +28,10 @@ struct DexaBodyCompositionCardView: View {
     }
 
     private var resolvedBodyProfile: ResolvedGaitBodyProfile {
-        let dexaFat = summary.biaCalibration?.calibratedFatPct ?? summary.latest?.fatPct
-        let effectiveDetected: DetectedBodyProfile = {
-            if let dexaFat, dexaFat.isFinite, dexaFat >= 3, dexaFat <= 65 {
-                return DetectedBodyProfile.fromHealthReadings(
-                    sex: detectedBodyProfile.sex,
-                    heightCm: detectedBodyProfile.heightCm,
-                    weightKg: detectedBodyProfile.weightKg ?? summary.latest?.weightKg,
-                    bmi: detectedBodyProfile.bmi,
-                    bodyFatRaw: dexaFat
-                )
-            }
-            return detectedBodyProfile
-        }()
+        let effectiveDetected = detectedBodyProfile.applying(
+            dexaBodyFatPercent: summary.biaCalibration?.calibratedFatPct ?? summary.latest?.fatPct,
+            dexaWeightKg: summary.latest?.weightKg
+        )
         let overrides = GaitProfileOverrides(
             formRaw: formOverrideRaw,
             buildRaw: buildOverrideRaw,
@@ -130,6 +121,7 @@ struct DexaBodyCompositionCardView: View {
                     HStack(alignment: .center, spacing: 12) {
                         DexaFrontalSilhouetteCanvas(
                             bodyProfile: resolvedBodyProfile,
+                            availableRegionLabels: Dictionary(uniqueKeysWithValues: summary.regions.map { ($0.region, $0.label) }),
                             selectedRegion: $selectedRegion,
                             regionColor: { color(for: $0) }
                         )
@@ -258,6 +250,7 @@ struct DexaBodyCompositionCardView: View {
 /// glowing regional pigment overlays as `GaitSilhouetteCanvas`.
 private struct DexaFrontalSilhouetteCanvas: View {
     let bodyProfile: ResolvedGaitBodyProfile
+    let availableRegionLabels: [String: String]
     @Binding var selectedRegion: String
     let regionColor: (String) -> Color
 
@@ -627,16 +620,19 @@ private struct DexaFrontalSilhouetteCanvas: View {
         }
     }
 
+    @ViewBuilder
     private func hitButton(_ slug: String, frame: CGRect) -> some View {
-        Button {
-            withAnimation(.easeInOut(duration: 0.16)) { selectedRegion = slug }
-        } label: {
-            Color.clear
-                .contentShape(Rectangle())
+        if let label = availableRegionLabels[slug] {
+            Button {
+                withAnimation(.easeInOut(duration: 0.16)) { selectedRegion = slug }
+            } label: {
+                Color.clear
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .frame(width: frame.width, height: frame.height)
+            .position(x: frame.midX, y: frame.midY)
+            .accessibilityLabel("DXA region \(label)")
         }
-        .buttonStyle(.plain)
-        .frame(width: frame.width, height: frame.height)
-        .position(x: frame.midX, y: frame.midY)
-        .accessibilityLabel("DXA region \(slug)")
     }
 }

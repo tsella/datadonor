@@ -2694,4 +2694,54 @@ final class StateMachineRegressionTests: XCTestCase {
         XCTAssertEqual(blood.trackedMarkers.first?.qualifier, "<")
         XCTAssertEqual(blood.trackedMarkers.first?.computedBand, "censored")
     }
+
+    @MainActor
+    func testExtensionStoreClearsStaleSummariesWhenSwitchingServers() throws {
+        let tmp = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ext-cache-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: tmp) }
+
+        let snap = ExtensionSnapshotCache(
+            savedAt: Date(),
+            serverURL: "https://server-a.local:8443",
+            extensions: [
+                ExtensionDescriptor(
+                    id: "dexa",
+                    schemaVersion: "2.0",
+                    displayName: "DXA Body Composition",
+                    mode: "readwrite",
+                    capabilities: [],
+                    coverage: nil,
+                    uiCards: []
+                )
+            ],
+            dexa: nil,
+            bloodTests: nil,
+            nutrition: nil
+        )
+        try JSONEncoder().encode(snap).write(to: tmp)
+
+        let store = ExtensionStore(cacheFileURL: tmp, defaults: makeIsolatedDefaults())
+        XCTAssertEqual(store.extensions.count, 1)
+        XCTAssertTrue(store.renderableExtensions.isEmpty)
+
+        // Switching to a different server clears stale cached extension descriptors.
+        store.syncServerScope(serverURL: URL(string: "https://server-b.local:8443"))
+        XCTAssertTrue(store.extensions.isEmpty)
+        XCTAssertEqual(store.cachedServerURL, "https://server-b.local:8443")
+    }
+
+    func testDetectedBodyProfileApplyingDexaFatRefinesInferredBuild() {
+        let base = DetectedBodyProfile.fromHealthReadings(
+            sex: .male,
+            heightCm: 178,
+            weightKg: 82,
+            bmi: nil,
+            bodyFatRaw: 26.0
+        )
+        XCTAssertEqual(base.inferredBuild, .average)
+
+        let refined = base.applying(dexaBodyFatPercent: 14.5)
+        XCTAssertEqual(refined.inferredBuild, .athletic)
+    }
 }

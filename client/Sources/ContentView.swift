@@ -61,6 +61,7 @@ struct ContentView: View {
     @EnvironmentObject var serverDiscoveryManager: ServerDiscoveryManager
     @EnvironmentObject var healthQueryManager: HealthQueryManager
     @EnvironmentObject var syncEngine: SyncEngine
+    @EnvironmentObject var extensionStore: ExtensionStore
     @AppStorage("customServerURL") private var customServerURL = ""
     @AppStorage("cardCollapsed_server") private var isServerCardCollapsed = false
     @AppStorage(DashboardCardPreferences.modeStorageKey) private var deckModeRaw = DashboardDeckMode.all.rawValue
@@ -68,7 +69,6 @@ struct ContentView: View {
     @AppStorage(DashboardCardPreferences.orderStorageKey) private var cardOrderRaw = DashboardCardPreferences.defaultOrderRaw
 
     @StateObject private var vitalsStore = HealthVitalsStore()
-    @StateObject private var extensionStore = ExtensionStore()
     @State private var showSplash = true
     @State private var isShowingCardPicker = false
     @State private var connectionStatus: ServerConnectionStatus = .discovering
@@ -110,7 +110,7 @@ struct ContentView: View {
                         )
                         .padding(.horizontal, AppTheme.Layout.screenHorizontalPadding)
 
-                        if visibleCards.isEmpty && extensionStore.visibleExtensions.isEmpty {
+                        if visibleCards.isEmpty && extensionStore.renderableExtensions.isEmpty {
                             emptyCustomDeckCard
                                 .padding(.horizontal, AppTheme.Layout.screenHorizontalPadding)
                         } else {
@@ -118,7 +118,7 @@ struct ContentView: View {
                                 dashboardCardView(for: cardKind)
                                     .padding(.horizontal, AppTheme.Layout.screenHorizontalPadding)
                             }
-                            ForEach(extensionStore.visibleExtensions) { ext in
+                            ForEach(extensionStore.renderableExtensions) { ext in
                                 extensionCardView(for: ext)
                                     .padding(.horizontal, AppTheme.Layout.screenHorizontalPadding)
                             }
@@ -178,12 +178,16 @@ struct ContentView: View {
                 case .background:
                     serverDiscoveryManager.stopDiscovery()
                     vitalsStore.cancel()
+                    extensionStore.cancel()
                     cancelConnectionCheck()
                     BackgroundSyncManager.shared.scheduleAppRefresh()
                     BackgroundSyncManager.shared.scheduleProcessing()
                 default:
                     break
                 }
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .ownSomaCredentialsDidChange)) { _ in
+                refreshConnectionStatus()
             }
             .onChange(of: healthStoreManager.isAuthorized) { _, authorized in
                 if authorized {
@@ -195,12 +199,6 @@ struct ContentView: View {
             }
             .onChange(of: serverDiscoveryManager.activeServerURL) { _, newURL in
                 refreshConnectionStatus(autoSyncIfConnected: newURL != nil)
-                refreshExtensionsIfPossible()
-            }
-            .onChange(of: connectionStatus) { _, status in
-                if case .connected = status {
-                    refreshExtensionsIfPossible()
-                }
             }
             .onChange(of: healthQueryManager.isSyncing) { _, isSyncing in
                 if !isSyncing {
@@ -257,9 +255,7 @@ struct ContentView: View {
               !apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             return
         }
-        Task {
-            await extensionStore.refresh(serverURL: url, apiKey: apiKey, syncEngine: syncEngine)
-        }
+        extensionStore.triggerRefresh(serverURL: url, apiKey: apiKey, syncEngine: syncEngine)
     }
 
     @ViewBuilder
@@ -681,9 +677,13 @@ struct ContentView: View {
 
         if let immediate = preliminary.status {
             connectionStatus = immediate
+            if case .missingApiKey = immediate {
+                extensionStore.clearCachedState()
+            }
             return
         }
         guard let urlToProbe = preliminary.urlToProbe else { return }
+        extensionStore.syncServerScope(serverURL: urlToProbe)
 
         // Keep showing `.connected` while silently re-verifying the same URL so foreground
         // returns don't flicker a spinner.
@@ -694,11 +694,16 @@ struct ContentView: View {
         let engine = syncEngine
         let queryManager = healthQueryManager
         let storeManager = healthStoreManager
+        let extStore = extensionStore
         connectionCheckTask = Task { @MainActor in
             let result = await engine.checkConnection(url: urlToProbe, apiKey: apiKey)
             guard !Task.isCancelled, connectionCheckGuard.isCurrent(generation) else { return }
             let nextStatus = ServerConnectionStatus.from(pingResult: result, url: urlToProbe)
             connectionStatus = nextStatus
+
+            if nextStatus == .connected(urlToProbe) {
+                extStore.triggerRefresh(serverURL: urlToProbe, apiKey: apiKey, syncEngine: engine)
+            }
 
             if autoSyncIfConnected,
                nextStatus == .connected(urlToProbe),

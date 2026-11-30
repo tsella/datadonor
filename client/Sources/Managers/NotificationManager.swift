@@ -103,7 +103,7 @@ final class NotificationManager: @unchecked Sendable {
 
     func sendSyncErrorNotification(message: String) {
         let content = UNMutableNotificationContent()
-        content.title = "DataDonor Sync Error"
+        content.title = "OwnSoma Sync Error"
         content.body = message
         content.sound = .default
 
