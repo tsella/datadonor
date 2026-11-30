@@ -266,7 +266,7 @@ private struct DexaFrontalSilhouetteCanvas: View {
 
                     let cx = size.width * 0.48
                     let groundY = size.height - 14
-                    let scale = min(1.02, max(0.68, (size.height - 26) / 166.0))
+                    let scale = min(1.04, max(0.70, (size.height - 24) / 168.0))
 
                     // Monochrome anatomical écorché palette (identical to GaitSilhouetteCanvas)
                     let skinLight = isDark ? Color(white: 0.90) : Color(white: 0.97)
@@ -280,8 +280,8 @@ private struct DexaFrontalSilhouetteCanvas: View {
 
                     // Body morphing parameters from ResolvedGaitBodyProfile
                     let fem = bodyProfile.form.femininityFactor      // 0.0 male ... 1.0 female
-                    let bWidth = bodyProfile.build.widthScale        // 0.84 ... 1.28
-                    let muscle = bodyProfile.build.muscleDefinition  // 0.84 ... 1.14
+                    let w = bodyProfile.build.widthScale             // 0.84 ... 1.28
+                    let m = bodyProfile.build.muscleDefinition       // 0.84 ... 1.14
                     let limbScale = bodyProfile.limbLengthScale      // ~0.86 ... ~1.14
                     let torsoScale = bodyProfile.torsoLengthScale    // ~0.92 ... ~1.08
 
@@ -289,28 +289,29 @@ private struct DexaFrontalSilhouetteCanvas: View {
                         CGPoint(x: cx + x * scale, y: groundY - y * scale)
                     }
 
-                    // Key vertical landmarks (model units, feet at y = 0)
-                    let ankleY: CGFloat = 5.5
-                    let calfY: CGFloat = 24.5 * limbScale
-                    let kneeY: CGFloat = 41.0 * limbScale
-                    let midThighY: CGFloat = 58.0 * limbScale
-                    let crotchY: CGFloat = 71.5 * limbScale
-                    let hipY: CGFloat = 77.0 * limbScale
-                    let waistY: CGFloat = hipY + 15.0 * torsoScale
-                    let chestY: CGFloat = hipY + 30.0 * torsoScale
-                    let shoulderY: CGFloat = hipY + 41.0 * torsoScale
-                    let neckTopY: CGFloat = shoulderY + 7.2
-                    let crownY: CGFloat = neckTopY + 18.0
+                    // Clinical 8-head anterior anatomical landmarks (164 model units, feet at y = 0)
+                    let ankleY: CGFloat = 7.5
+                    let calfY: CGFloat = 28.5 * limbScale
+                    let kneeY: CGFloat = 44.5 * limbScale
+                    let midThighY: CGFloat = 64.0 * limbScale
+                    let crotchY: CGFloat = 79.0 * limbScale
+                    let hipY: CGFloat = 85.0 * limbScale
+                    let waistY: CGFloat = hipY + 16.5 * torsoScale
+                    let chestY: CGFloat = hipY + 31.5 * torsoScale
+                    let axillaY: CGFloat = hipY + 34.5 * torsoScale
+                    let shoulderY: CGFloat = hipY + 42.0 * torsoScale
+                    let trapTopY: CGFloat = shoulderY + 7.5
+                    let neckTopY: CGFloat = shoulderY + 11.2
+                    let chinY: CGFloat = neckTopY - 0.8
+                    let crownY: CGFloat = chinY + 20.5
 
-                    // Width landmarks (half-widths)
-                    let shoulderHalf = (18.8 - 2.4 * fem) * bWidth
-                    let chestHalf = (15.4 - 1.5 * fem) * bWidth
-                    let waistHalf = (12.4 - 1.8 * fem) * bWidth
-                    let hipHalf = (14.4 + 2.2 * fem) * bWidth
-                    let thighOuter = (15.0 + 1.6 * fem) * bWidth
-                    let thighInner: CGFloat = 1.6
-                    let kneeCenterX: CGFloat = 8.4 + 0.6 * bWidth
-                    let ankleCenterX: CGFloat = 9.0 + 0.5 * bWidth
+                    // Horizontal half-widths calibrated to 8-head anterior anatomy
+                    let neckHalf = (5.0 - 0.65 * fem) * (0.93 + 0.07 * w)
+                    let acromionHalf = (18.6 - 2.4 * fem) * w
+                    let axillaHalf = (16.2 - 1.9 * fem) * w
+                    let chestHalf = (16.8 - 1.7 * fem) * w
+                    let waistHalf = (13.6 - 2.1 * fem) * w
+                    let hipHalf = (15.8 + 2.2 * fem) * w
 
                     // 1. Studio floor horizon, contact shadow & discreet stature ruler
                     let floorBand = CGRect(x: 4, y: groundY, width: size.width - 8, height: size.height - groundY)
@@ -352,19 +353,17 @@ private struct DexaFrontalSilhouetteCanvas: View {
                     }
 
                     // Helper to paint an anatomical region with monochrome écorché shading + DXA pigment overlay
-                    func paintRegion(_ path: Path, slug: String, topY: CGFloat, bottomY: CGFloat, isShorts: Bool = false) {
+                    func paintRegion(_ path: Path, slug: String, topY: CGFloat, bottomY: CGFloat) {
                         let isSel = (selectedRegion == slug)
                         let tint = regionColor(slug)
-                        let baseGrad = isShorts
-                            ? Gradient(colors: [shortsHi, shortsBase])
-                            : Gradient(colors: [skinLight, skinMid, skinDeep])
+                        let baseGrad = Gradient(colors: [skinLight, skinMid, skinDeep])
 
                         context.fill(
                             path,
                             with: .linearGradient(
                                 baseGrad,
-                                startPoint: pt(-18, topY),
-                                endPoint: pt(20, bottomY)
+                                startPoint: pt(-24, topY),
+                                endPoint: pt(24, bottomY)
                             )
                         )
                         // Anatomical DXA pigment overlay
@@ -374,180 +373,144 @@ private struct DexaFrontalSilhouetteCanvas: View {
                         context.stroke(
                             path,
                             with: .color(isSel ? tint : outlineInk.opacity(0.75)),
-                            lineWidth: isSel ? 1.8 : 0.9
+                            lineWidth: isSel ? 1.8 : 0.85
                         )
                     }
 
                     // 2. LEGS (Viewer left = subject right_leg; Viewer right = subject left_leg)
                     func legPath(sign: CGFloat) -> Path {
-                        // sign = -1 for viewer-left (subject right_leg), +1 for viewer-right (subject left_leg)
-                        let quadBulge = 2.0 * muscle * bWidth
-                        let calfBulge = 1.6 * muscle * bWidth
+                        let innerCrotch = sign * 1.1
+                        let innerUpperThigh = sign * (1.8 + 0.3 * (1.0 - w))
+                        let innerKnee = sign * 4.1
+                        let innerCalfPeak = sign * (3.2 - 0.3 * (m - 1.0))
+                        let innerAnkle = sign * 5.8
+                        let outerAnkle = sign * (11.4 + 0.5 * (w - 1.0))
+                        let outerCalfPeak = sign * (14.6 + 1.2 * (w - 1.0) + 0.9 * (m - 1.0))
+                        let outerKnee = sign * (13.6 + 1.0 * (w - 1.0))
+                        let outerThighPeak = sign * ((16.8 + 1.8 * fem) * (0.86 + 0.14 * w) + 0.8 * (m - 1.0))
+
                         var p = Path()
-                        p.move(to: pt(sign * thighInner, crotchY))
+                        p.move(to: pt(innerCrotch, crotchY))
+                        // Inner thigh (adductor -> vastus medialis -> inner knee)
                         p.addCurve(
-                            to: pt(sign * (kneeCenterX - 3.6 * bWidth), kneeY),
-                            control1: pt(sign * (thighInner + 1.8), midThighY + 4),
-                            control2: pt(sign * (kneeCenterX - 4.4 * bWidth), kneeY + 10)
+                            to: pt(innerKnee, kneeY),
+                            control1: pt(innerUpperThigh, crotchY - 9.0),
+                            control2: pt(sign * 3.0, kneeY + 11.0)
                         )
+                        // Inner knee -> medial gastrocnemius bulge -> narrow Achilles/ankle
                         p.addCurve(
-                            to: pt(sign * (ankleCenterX - 2.3 * bWidth), ankleY),
-                            control1: pt(sign * (kneeCenterX - 4.8 * bWidth - calfBulge * 0.4), calfY + 4),
-                            control2: pt(sign * (ankleCenterX - 3.0 * bWidth), ankleY + 9)
+                            to: pt(sign * 4.4, calfY - 9.5),
+                            control1: pt(sign * 3.6, kneeY - 6.0),
+                            control2: pt(innerCalfPeak, calfY + 1.0)
                         )
-                        // Foot
-                        p.addLine(to: pt(sign * (ankleCenterX - 3.2), 1.4))
                         p.addQuadCurve(
-                            to: pt(sign * (ankleCenterX + 4.4), 1.4),
-                            control: pt(sign * (ankleCenterX + 0.6), -0.6)
+                            to: pt(innerAnkle, ankleY),
+                            control: pt(sign * 5.5, ankleY + 5.0)
                         )
-                        p.addLine(to: pt(sign * (ankleCenterX + 2.5 * bWidth), ankleY))
-                        // Outer calf -> outer knee -> outer thigh -> hip
+                        // Grounded natural foot
+                        p.addQuadCurve(
+                            to: pt(sign * 5.5, 0.8),
+                            control: pt(sign * 5.2, 2.8)
+                        )
+                        p.addQuadCurve(
+                            to: pt(sign * 14.8, 1.0),
+                            control: pt(sign * 10.2, -0.4)
+                        )
+                        p.addQuadCurve(
+                            to: pt(outerAnkle, ankleY),
+                            control: pt(sign * 13.4, 4.2)
+                        )
+                        // Outer ankle -> soleus/lateral gastroc -> outer knee
                         p.addCurve(
-                            to: pt(sign * (kneeCenterX + 3.9 * bWidth), kneeY),
-                            control1: pt(sign * (ankleCenterX + 3.8 * bWidth), ankleY + 9),
-                            control2: pt(sign * (kneeCenterX + 4.9 * bWidth + calfBulge * 0.55), calfY + 5)
+                            to: pt(outerKnee, kneeY),
+                            control1: pt(sign * (12.8 + 0.8 * (w - 1.0)), calfY - 10.0),
+                            control2: pt(outerCalfPeak, calfY + 2.0)
                         )
+                        // Outer knee -> sweeping quadriceps (widest at upper-mid thigh) -> hip
                         p.addCurve(
-                            to: pt(sign * thighOuter, hipY - 2.0),
-                            control1: pt(sign * (kneeCenterX + 5.6 * bWidth + quadBulge * 0.65), midThighY - 3),
-                            control2: pt(sign * (thighOuter + 1.4), hipY - 12)
+                            to: pt(sign * hipHalf, hipY),
+                            control1: pt(sign * (15.4 + 1.5 * (w - 1.0)), midThighY - 7.0),
+                            control2: pt(outerThighPeak, midThighY + 10.0)
                         )
-                        p.addLine(to: pt(sign * hipHalf, hipY))
-                        p.addLine(to: pt(sign * thighInner, crotchY + 3.0))
+                        p.addLine(to: pt(innerCrotch, crotchY + 3.0))
                         p.closeSubpath()
                         return p
                     }
 
-                    let rightLegP = legPath(sign: -1)
-                    let leftLegP = legPath(sign: 1)
-                    paintRegion(rightLegP, slug: "right_leg", topY: hipY, bottomY: 0)
-                    paintRegion(leftLegP, slug: "left_leg", topY: hipY, bottomY: 0)
+                    paintRegion(legPath(sign: -1), slug: "right_leg", topY: hipY, bottomY: 0)
+                    paintRegion(legPath(sign: 1), slug: "left_leg", topY: hipY, bottomY: 0)
 
-                    // Quad & patella septum lines
+                    // Quadriceps & patella septum lines
                     for sign in [CGFloat(-1), CGFloat(1)] {
                         var quadLine = Path()
-                        quadLine.move(to: pt(sign * (kneeCenterX + 0.6), midThighY + 6))
+                        quadLine.move(to: pt(sign * 9.6, midThighY + 8.0))
                         quadLine.addQuadCurve(
-                            to: pt(sign * (kneeCenterX - 0.5), kneeY + 4),
-                            control: pt(sign * (kneeCenterX + 1.8), midThighY - 5)
+                            to: pt(sign * 8.6, kneeY + 4.0),
+                            control: pt(sign * 11.2, midThighY - 6.0)
                         )
                         context.stroke(quadLine, with: .color(septumInk), lineWidth: 0.65)
                     }
 
-                    // 3. ARMS (Viewer left = subject right_arm; Viewer right = subject left_arm)
-                    func armPath(sign: CGFloat) -> Path {
-                        let deltX = shoulderHalf + 1.8 * bWidth
-                        let elbowX = shoulderHalf + 6.8 + 1.2 * bWidth
-                        let elbowY = waistY + 4.5
-                        let wristX = shoulderHalf + 11.4 + 0.8 * bWidth
-                        let wristY = hipY - 6.5
-                        let handY = hipY - 16.5
-                        let armThick = 3.2 * bWidth * (0.94 + 0.08 * muscle)
-
-                        var p = Path()
-                        // Outer shoulder deltoid cap -> outer elbow -> outer wrist -> fingertips
-                        p.move(to: pt(sign * (shoulderHalf - 2.2), shoulderY + 1.2))
-                        p.addCurve(
-                            to: pt(sign * (deltX + armThick * 0.7), shoulderY - 8.0),
-                            control1: pt(sign * (deltX + 1.8), shoulderY + 0.8),
-                            control2: pt(sign * (deltX + armThick * 0.9), shoulderY - 3.2)
-                        )
-                        p.addCurve(
-                            to: pt(sign * (elbowX + armThick * 0.55), elbowY),
-                            control1: pt(sign * (deltX + armThick * 0.9), shoulderY - 16),
-                            control2: pt(sign * (elbowX + armThick * 0.7), elbowY + 6)
-                        )
-                        p.addCurve(
-                            to: pt(sign * (wristX + armThick * 0.38), wristY),
-                            control1: pt(sign * (elbowX + armThick * 0.65), elbowY - 8),
-                            control2: pt(sign * (wristX + armThick * 0.45), wristY + 6)
-                        )
-                        // Hand contour
-                        p.addQuadCurve(
-                            to: pt(sign * (wristX + 2.2), handY),
-                            control: pt(sign * (wristX + 3.6), (wristY + handY) * 0.5)
-                        )
-                        p.addQuadCurve(
-                            to: pt(sign * (wristX - 1.6), handY + 2.2),
-                            control: pt(sign * (wristX + 0.2), handY - 1.2)
-                        )
-                        // Inner wrist -> inner elbow -> axilla
-                        p.addLine(to: pt(sign * (wristX - armThick * 0.42), wristY))
-                        p.addCurve(
-                            to: pt(sign * (elbowX - armThick * 0.55), elbowY + 1.0),
-                            control1: pt(sign * (wristX - armThick * 0.5), wristY + 6),
-                            control2: pt(sign * (elbowX - armThick * 0.65), elbowY - 7)
-                        )
-                        p.addCurve(
-                            to: pt(sign * (chestHalf + 0.4), chestY + 2.0),
-                            control1: pt(sign * (elbowX - armThick * 0.5), elbowY + 9),
-                            control2: pt(sign * (chestHalf + 2.8), chestY - 2.0)
-                        )
-                        p.closeSubpath()
-                        return p
-                    }
-
-                    paintRegion(armPath(sign: -1), slug: "right_arm", topY: shoulderY + 2, bottomY: hipY - 17)
-                    paintRegion(armPath(sign: 1), slug: "left_arm", topY: shoulderY + 2, bottomY: hipY - 17)
-
-                    // 4. TRUNK (Trapezius, torso, pelvis + athletic shorts)
+                    // 3. TRUNK (Sloped trapezius -> acromion -> lats/ribcage -> waist -> hips -> pelvis)
                     var trunkP = Path()
-                    let neckBaseHalf: CGFloat = 5.4 - 0.6 * fem
-                    trunkP.move(to: pt(-neckBaseHalf, shoulderY + 3.6))
-                    trunkP.addQuadCurve(
-                        to: pt(-shoulderHalf, shoulderY + 0.2),
-                        control: pt(-(neckBaseHalf + shoulderHalf) * 0.52, shoulderY + 2.8)
+                    trunkP.move(to: pt(-neckHalf, trapTopY))
+                    trunkP.addCurve(
+                        to: pt(-acromionHalf, shoulderY + 1.6),
+                        control1: pt(-(neckHalf + 2.5), trapTopY - 2.6),
+                        control2: pt(-(acromionHalf - 4.0), shoulderY + 3.2)
                     )
+                    trunkP.addLine(to: pt(-axillaHalf, axillaY))
                     trunkP.addCurve(
                         to: pt(-waistHalf, waistY),
-                        control1: pt(-(chestHalf + 1.4), chestY + 2),
-                        control2: pt(-(waistHalf + 0.9), waistY + 8)
+                        control1: pt(-(chestHalf + 0.9), chestY - 2.0),
+                        control2: pt(-(waistHalf + 0.8), waistY + 8.0)
                     )
                     trunkP.addCurve(
                         to: pt(-hipHalf, hipY),
-                        control1: pt(-(waistHalf + 0.8), waistY - 6),
-                        control2: pt(-(hipHalf + 0.6), hipY + 5)
+                        control1: pt(-(waistHalf + 0.7), waistY - 6.0),
+                        control2: pt(-(hipHalf + 0.6), hipY + 5.0)
                     )
-                    trunkP.addLine(to: pt(-thighInner, crotchY + 1.0))
-                    trunkP.addLine(to: pt(thighInner, crotchY + 1.0))
+                    trunkP.addLine(to: pt(-1.1, crotchY))
+                    trunkP.addLine(to: pt(1.1, crotchY))
                     trunkP.addLine(to: pt(hipHalf, hipY))
                     trunkP.addCurve(
                         to: pt(waistHalf, waistY),
-                        control1: pt(hipHalf + 0.6, hipY + 5),
-                        control2: pt(waistHalf + 0.8, waistY - 6)
+                        control1: pt(hipHalf + 0.6, hipY + 5.0),
+                        control2: pt(waistHalf + 0.7, waistY - 6.0)
                     )
                     trunkP.addCurve(
-                        to: pt(shoulderHalf, shoulderY + 0.2),
-                        control1: pt(waistHalf + 0.9, waistY + 8),
-                        control2: pt(chestHalf + 1.4, chestY + 2)
+                        to: pt(axillaHalf, axillaY),
+                        control1: pt(waistHalf + 0.8, waistY + 8.0),
+                        control2: pt(chestHalf + 0.9, chestY - 2.0)
                     )
-                    trunkP.addQuadCurve(
-                        to: pt(neckBaseHalf, shoulderY + 3.6),
-                        control: pt((neckBaseHalf + shoulderHalf) * 0.52, shoulderY + 2.8)
+                    trunkP.addLine(to: pt(acromionHalf, shoulderY + 1.6))
+                    trunkP.addCurve(
+                        to: pt(neckHalf, trapTopY),
+                        control1: pt(acromionHalf - 4.0, shoulderY + 3.2),
+                        control2: pt(neckHalf + 2.5, trapTopY - 2.6)
                     )
                     trunkP.closeSubpath()
 
-                    paintRegion(trunkP, slug: "trunk", topY: shoulderY + 4, bottomY: crotchY)
+                    paintRegion(trunkP, slug: "trunk", topY: trapTopY, bottomY: crotchY)
 
-                    // Subtle athletic shorts band across pelvis (matching GaitSilhouetteCanvas)
+                    // Subtle athletic shorts across pelvis (matching GaitSilhouetteCanvas)
                     var shortsP = Path()
-                    let shortsTopY = hipY + 5.0
-                    let shortsBotY = crotchY - 6.0
-                    shortsP.move(to: pt(-(waistHalf + 0.8), shortsTopY))
-                    shortsP.addLine(to: pt(waistHalf + 0.8, shortsTopY))
-                    shortsP.addLine(to: pt(hipHalf + 0.5, hipY))
-                    shortsP.addLine(to: pt(thighOuter - 0.6, shortsBotY))
-                    shortsP.addLine(to: pt(thighInner + 0.8, shortsBotY))
+                    let shortsTopY = hipY + 5.5
+                    let shortsBotY = crotchY - 7.0
+                    shortsP.move(to: pt(-(waistHalf + 1.2), shortsTopY))
+                    shortsP.addLine(to: pt(waistHalf + 1.2, shortsTopY))
+                    shortsP.addLine(to: pt(hipHalf + 0.6, hipY))
+                    shortsP.addLine(to: pt(hipHalf + 0.2, shortsBotY))
+                    shortsP.addLine(to: pt(1.6, shortsBotY))
                     shortsP.addLine(to: pt(0, crotchY + 1.5))
-                    shortsP.addLine(to: pt(-(thighInner + 0.8), shortsBotY))
-                    shortsP.addLine(to: pt(-(thighOuter - 0.6), shortsBotY))
-                    shortsP.addLine(to: pt(-(hipHalf + 0.5), hipY))
+                    shortsP.addLine(to: pt(-1.6, shortsBotY))
+                    shortsP.addLine(to: pt(-(hipHalf + 0.2), shortsBotY))
+                    shortsP.addLine(to: pt(-(hipHalf + 0.6), hipY))
                     shortsP.closeSubpath()
                     context.fill(
                         shortsP,
                         with: .linearGradient(
-                            Gradient(colors: [shortsHi.opacity(0.62), shortsBase.opacity(0.70)]),
+                            Gradient(colors: [shortsHi.opacity(0.60), shortsBase.opacity(0.68)]),
                             startPoint: pt(0, shortsTopY),
                             endPoint: pt(0, shortsBotY)
                         )
@@ -555,48 +518,127 @@ private struct DexaFrontalSilhouetteCanvas: View {
 
                     // Anatomical torso septum lines (clavicles, pectorals, linea alba)
                     var clavicles = Path()
-                    clavicles.move(to: pt(-shoulderHalf * 0.72, shoulderY - 1.2))
-                    clavicles.addQuadCurve(to: pt(0, shoulderY - 2.6), control: pt(-shoulderHalf * 0.35, shoulderY - 0.2))
-                    clavicles.addQuadCurve(to: pt(shoulderHalf * 0.72, shoulderY - 1.2), control: pt(shoulderHalf * 0.35, shoulderY - 0.2))
+                    clavicles.move(to: pt(-acromionHalf * 0.76, shoulderY - 0.5))
+                    clavicles.addQuadCurve(to: pt(0, shoulderY - 2.0), control: pt(-acromionHalf * 0.36, shoulderY + 0.6))
+                    clavicles.addQuadCurve(to: pt(acromionHalf * 0.76, shoulderY - 0.5), control: pt(acromionHalf * 0.36, shoulderY + 0.6))
                     context.stroke(clavicles, with: .color(septumInk), lineWidth: 0.7)
 
                     var pecs = Path()
-                    pecs.move(to: pt(-chestHalf * 0.78, chestY - 1.2))
-                    pecs.addQuadCurve(to: pt(-1.2, chestY - 2.0), control: pt(-chestHalf * 0.42, chestY - 4.2))
-                    pecs.move(to: pt(chestHalf * 0.78, chestY - 1.2))
-                    pecs.addQuadCurve(to: pt(1.2, chestY - 2.0), control: pt(chestHalf * 0.42, chestY - 4.2))
+                    pecs.move(to: pt(-chestHalf * 0.78, chestY - 1.5))
+                    pecs.addQuadCurve(to: pt(-1.2, chestY - 2.4), control: pt(-chestHalf * 0.42, chestY - 4.6))
+                    pecs.move(to: pt(chestHalf * 0.78, chestY - 1.5))
+                    pecs.addQuadCurve(to: pt(1.2, chestY - 2.4), control: pt(chestHalf * 0.42, chestY - 4.6))
                     context.stroke(pecs, with: .color(septumInk), lineWidth: 0.7)
 
                     var lineaAlba = Path()
-                    lineaAlba.move(to: pt(0, chestY - 3.0))
-                    lineaAlba.addLine(to: pt(0, hipY + 6.0))
+                    lineaAlba.move(to: pt(0, chestY - 3.5))
+                    lineaAlba.addLine(to: pt(0, hipY + 6.5))
                     context.stroke(lineaAlba, with: .color(septumInk.opacity(0.65)), lineWidth: 0.6)
 
-                    // 5. HEAD & NECK
-                    var neckP = Path()
-                    neckP.move(to: pt(-4.5, shoulderY + 2.8))
-                    neckP.addLine(to: pt(-3.8, neckTopY + 1.5))
-                    neckP.addLine(to: pt(3.8, neckTopY + 1.5))
-                    neckP.addLine(to: pt(4.5, shoulderY + 2.8))
-                    neckP.closeSubpath()
-                    paintRegion(neckP, slug: "head", topY: neckTopY + 2, bottomY: shoulderY + 2)
+                    // 4. ARMS (Drawn after trunk so rounded deltoid caps blend smoothly over acromion)
+                    func armPath(sign: CGFloat) -> Path {
+                        let deltOuter = acromionHalf + (5.2 - 0.7 * fem) * (0.88 + 0.12 * w) * (0.94 + 0.06 * m)
+                        let deltY = shoulderY - 5.5
+                        let bicepOuter = deltOuter + 0.9
+                        let bicepY = shoulderY - 16.5
+                        let elbowOuter = deltOuter + 2.2
+                        let elbowY = waistY + 0.5
+                        let forearmOuter = elbowOuter + 1.8
+                        let forearmY = elbowY - 8.5
+                        let wristOuter = elbowOuter + 2.6
+                        let wristY = crotchY - 1.5
+                        let handTipX = wristOuter + 0.2
+                        let handTipY = midThighY - 1.5
 
-                    let headRadiusX: CGFloat = 7.4 - 0.5 * fem
-                    let headCenterY = neckTopY + 9.2
-                    let headRect = CGRect(
-                        x: pt(-headRadiusX, headCenterY + 8.8).x,
-                        y: pt(-headRadiusX, headCenterY + 8.8).y,
-                        width: headRadiusX * 2 * scale,
-                        height: 17.6 * scale
-                    )
-                    let headP = Path(ellipseIn: headRect)
-                    paintRegion(headP, slug: "head", topY: crownY, bottomY: neckTopY)
+                        let armBaseWidth = (8.8 - 1.2 * fem) * (0.88 + 0.12 * w) * (0.93 + 0.07 * m)
+                        let bicepInner = bicepOuter - armBaseWidth
+                        let elbowInner = elbowOuter - armBaseWidth * 0.88
+                        let forearmInner = forearmOuter - armBaseWidth * 0.90
+                        let wristInner = wristOuter - armBaseWidth * 0.56
+
+                        var p = Path()
+                        p.move(to: pt(sign * (acromionHalf - 1.5), shoulderY + 2.2))
+                        // Rounded deltoid cap
+                        p.addCurve(
+                            to: pt(sign * deltOuter, deltY),
+                            control1: pt(sign * (acromionHalf + 3.2), shoulderY + 1.4),
+                            control2: pt(sign * (deltOuter + 0.6), shoulderY - 1.2)
+                        )
+                        // Deltoid -> triceps outer sweep -> outer elbow
+                        p.addCurve(
+                            to: pt(sign * elbowOuter, elbowY),
+                            control1: pt(sign * (bicepOuter + 0.5), bicepY + 2.0),
+                            control2: pt(sign * (elbowOuter + 0.2), elbowY + 6.0)
+                        )
+                        // Outer elbow -> brachioradialis flare -> outer wrist
+                        p.addCurve(
+                            to: pt(sign * wristOuter, wristY),
+                            control1: pt(sign * (forearmOuter + 0.5), forearmY + 2.0),
+                            control2: pt(sign * (wristOuter + 0.2), wristY + 7.5)
+                        )
+                        // Natural relaxed hand (outer palm -> fingertips -> thumb inward -> inner wrist)
+                        p.addCurve(
+                            to: pt(sign * handTipX, handTipY),
+                            control1: pt(sign * (wristOuter + 1.4), wristY - 5.5),
+                            control2: pt(sign * (handTipX + 0.9), handTipY + 4.5)
+                        )
+                        p.addQuadCurve(
+                            to: pt(sign * (wristInner - 0.2), wristY - 6.8),
+                            control: pt(sign * (wristInner + 0.9), handTipY + 1.8)
+                        )
+                        p.addQuadCurve(
+                            to: pt(sign * wristInner, wristY),
+                            control: pt(sign * (wristInner - 1.6), wristY - 4.8)
+                        )
+                        // Inner wrist -> inner forearm -> inner elbow -> inner biceps -> axilla
+                        p.addCurve(
+                            to: pt(sign * elbowInner, elbowY),
+                            control1: pt(sign * (forearmInner - 0.2), wristY + 8.5),
+                            control2: pt(sign * (forearmInner - 0.1), forearmY)
+                        )
+                        p.addCurve(
+                            to: pt(sign * axillaHalf, axillaY),
+                            control1: pt(sign * (bicepInner - 0.4), bicepY - 1.0),
+                            control2: pt(sign * (axillaHalf + 1.4), axillaY - 5.0)
+                        )
+                        p.closeSubpath()
+                        return p
+                    }
+
+                    paintRegion(armPath(sign: -1), slug: "right_arm", topY: shoulderY + 2.5, bottomY: midThighY - 2)
+                    paintRegion(armPath(sign: 1), slug: "left_arm", topY: shoulderY + 2.5, bottomY: midThighY - 2)
+
+                    // 5. HEAD & NECK (Sculpted cranium + tapered jaw)
+                    var neckP = Path()
+                    neckP.move(to: pt(-neckHalf, trapTopY - 0.8))
+                    neckP.addLine(to: pt(-neckHalf * 0.84, neckTopY + 1.5))
+                    neckP.addLine(to: pt(neckHalf * 0.84, neckTopY + 1.5))
+                    neckP.addLine(to: pt(neckHalf, trapTopY - 0.8))
+                    neckP.closeSubpath()
+                    paintRegion(neckP, slug: "head", topY: neckTopY + 2, bottomY: trapTopY - 1)
+
+                    let headRx: CGFloat = 6.9 - 0.45 * fem
+                    let headCy = chinY + 10.2
+                    var headP = Path()
+                    for i in 0..<36 {
+                        let ang = CGFloat(i) * (2.0 * .pi / 36.0)
+                        var hx = cos(ang) * headRx
+                        let hy = sin(ang) * 10.2
+                        if hy < -1.5 {
+                            let taper = 1.0 - 0.25 * ((-hy - 1.5) / 8.7)
+                            hx *= taper
+                        }
+                        let p = pt(hx, headCy + hy)
+                        if i == 0 { headP.move(to: p) } else { headP.addLine(to: p) }
+                    }
+                    headP.closeSubpath()
+                    paintRegion(headP, slug: "head", topY: crownY, bottomY: chinY)
 
                     // Subtle hair cap silhouette
                     var hairP = Path()
                     hairP.addArc(
-                        center: pt(0, headCenterY + 1.8),
-                        radius: headRadiusX * scale * 1.01,
+                        center: pt(0, headCy + 2.0),
+                        radius: headRx * scale * 1.01,
                         startAngle: .degrees(195),
                         endAngle: .degrees(345),
                         clockwise: false
