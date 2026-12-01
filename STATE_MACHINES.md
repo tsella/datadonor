@@ -1,3 +1,10 @@
+| Version | Summary |
+| :--- | :--- |
+| `20261129.01` | Renamed targets & identifiers to `OwnSoma` (`la.tsel.ownsoma`). |
+| `20261128.01` | Added period-comparison, card-picker & gait state checks (v1.8). |
+| `20261123.01` | Added Cardio Fitness, Overnight Vitals & Gait sync/chart state tracking (v1.7). |
+| `20261119.01` | Initial iOS & Fastify server state-machine reliability catalog. |
+
 # OwnSoma State Machines & Reliability Audit
 
 This document catalogs every explicit and implicit state machine in OwnSoma (`client/` iOS app and `server/` Fastify ingest service), their states, invariants, transition tables, and confirmed reachable invalid states/transitions (including under retries, cancellation, clock skew, and concurrency).

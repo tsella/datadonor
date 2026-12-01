@@ -1,3 +1,7 @@
+| Version | Summary |
+| :--- | :--- |
+| `20261129.01` | Initial Protocol v1.0 self-describing Extension API & standardized schema specification. |
+
 # OwnSoma Extension API Specification (Protocol v1.0)
 
 This specification defines how optional, user-configured datasources plug into the OwnSoma Fastify server and expose their schema, summaries, and read/write endpoints to clients (such as the OwnSoma iOS app, web dashboard, or local scripts).
